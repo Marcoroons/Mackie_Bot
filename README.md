@@ -1,12 +1,58 @@
 # Mackie_Bot
 Training a LLM on market news and backtesting strategies in various markets
 
-## Notebooks
+Three paper-trading bots run on GitHub Actions, save everything to Supabase, and show up on a Streamlit dashboard.
 
-| Notebook | What it does |
-| --- | --- |
-| [strategy_lab.ipynb](notebooks/strategy_lab.ipynb) | Backtests four classic strategies (200-day trend filter, dual momentum, RSI(2) mean reversion, Turtle-style breakout) on daily ETF prices against buy-and-hold SPY, with explanations of how each part is built |
+| Bot | Trades | Rule | How often |
+| --- | --- | --- | --- |
+| Minute trader | QQQ, IWM, DIA | Opening range breakout: buy a break above the first 15 minutes' high, stop at its low, target 2x the risk, flat by 15:50 ET | Every 10 minutes |
+| Weekly trader | SPY, EFA, AGG, SHY | Dual momentum: hold whichever of SPY or EFA rose more over 12 months if it beat SHY, otherwise AGG | Once a week (first run after 10:00 ET) |
+| News trader | AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, JPM, AMD, NFLX | Claude scores each Benzinga headline; buys strong, material, positive news with a 3% stop and 6% target; exits after 3 trading days or on strongly negative news | Every 10 minutes |
 
-**Run it in Google Colab:** [open strategy_lab.ipynb in Colab](https://colab.research.google.com/github/Marcoroons/Mackie_Bot/blob/main/notebooks/strategy_lab.ipynb), then Runtime > Run all. Because this repo is private, Colab will ask you to sign in to GitHub the first time.
+Every buy passes the risk limits in `mackie/risk.py`: 1% of the bot's budget at risk per trade, 20% max per stock, new buys stop for the day after a 2% daily loss and stop entirely after a 15% drop from peak, no shorting or leverage. Each bot gets a fixed share of the account (30% / 40% / 30%).
 
-Not financial advice. A good backtest is a reason to paper trade, not to invest.
+Not financial advice. This trades a paper account; nothing here should touch real money until the paper results justify it.
+
+## Keys you need
+
+| Key | Where to get it | Goes in |
+| --- | --- | --- |
+| `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | [alpaca.markets](https://alpaca.markets) > Paper Trading > API Keys | GitHub secrets and Streamlit secrets |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase > Project Settings > API (use the `service_role` key) | GitHub secrets and Streamlit secrets |
+| `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | GitHub secrets only |
+| `DASHBOARD_PASSWORD` | Make one up | Streamlit secrets only |
+
+Alpaca's free plan covers price data and news, so no separate news or price API is needed. The news bot uses `claude-opus-5-5` by default; set a `CLAUDE_MODEL` environment variable to change it.
+
+## Setup
+
+1. **Supabase:** create a project, open SQL Editor, paste all of [`sql/schema.sql`](sql/schema.sql), and run it.
+2. **GitHub secrets:** in this repo, Settings > Secrets and variables > Actions > New repository secret. Add the five keys from the table above.
+3. **First run:** Actions tab > Trading tick > Run workflow (tick "Rebalance the weekly bot now" if you want it to buy straight away). The bots only trade while the US market is open; outside market hours a run just records a snapshot.
+4. **Dashboard:** on [share.streamlit.io](https://share.streamlit.io), create an app from this repo with main file `dashboard/Overview.py`, then paste the keys into the app's Secrets (format in [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example)).
+
+To pause all trading without changing code, add a repository variable `TRADING_ENABLED` = `false` (Settings > Secrets and variables > Actions > Variables).
+
+## Dashboard pages
+
+- **Overview:** account value vs SPY, today's profit or loss, open positions, recent orders, and whether the last bot run worked.
+- **Bots:** one tab per bot with its orders and decisions; the news tab shows every headline Claude scored and why.
+- **Backtest lab:** the four daily strategies from the notebook on Alpaca prices since 2016, with sliders for costs, the trend length and the in-sample/out-of-sample split.
+
+## Things to know
+
+- **Schedule:** GitHub runs the tick every 10 minutes and can start runs a few minutes late. For true minute-by-minute trading, run `python -m mackie loop --every 60` on an always-on machine.
+- **GitHub Actions minutes:** a private repo gets 2,000 free minutes a month, and this schedule uses roughly 1,000 to 2,000. Check Settings > Billing after the first week.
+- **Day-trading rule:** with real money, US accounts under $25,000 are limited to 3 day trades in 5 business days. Paper accounts aren't.
+- **Run locally:** `pip install -r requirements-dev.txt`, copy `.env.example` to `.env`, then `python -m mackie tick` for the bots or `streamlit run dashboard/Overview.py` for the dashboard. `python -m pytest` runs the tests without any keys.
+
+## Layout
+
+```
+mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring
+dashboard/         Streamlit app (Overview.py + pages/)
+sql/schema.sql     Supabase tables
+.github/workflows  tick.yml (runs the bots) and ci.yml (tests)
+notebooks/         the original strategy lab notebook
+tests/             tests using a fake broker
+```
