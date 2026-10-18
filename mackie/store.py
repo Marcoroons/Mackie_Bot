@@ -1,0 +1,93 @@
+"""Supabase storage: every run, signal, order, news score and equity snapshot is saved here for the dashboard.
+
+Without SUPABASE_URL / SUPABASE_SERVICE_KEY it falls back to printing, so the bots can be tried locally.
+"""
+import json
+from datetime import datetime, timezone
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def _clean(row):
+    return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items()}
+
+
+class SupabaseStore:
+    def __init__(self, url, key):
+        from supabase import create_client
+
+        self.db = create_client(url, key)
+
+    def insert(self, table, row):
+        result = self.db.table(table).insert(_clean(row)).execute()
+        return result.data[0] if result.data else None
+
+    def upsert(self, table, row, on_conflict):
+        self.db.table(table).upsert(_clean(row), on_conflict=on_conflict).execute()
+
+    def update(self, table, match, values):
+        query = self.db.table(table).update(_clean(values))
+        for k, v in match.items():
+            query = query.eq(k, v)
+        query.execute()
+
+    def get_state(self, bot):
+        rows = self.db.table("bot_state").select("state").eq("bot", bot).execute().data
+        return rows[0]["state"] if rows else {}
+
+    def set_state(self, bot, state):
+        self.upsert("bot_state", {"bot": bot, "state": state, "updated_at": now()}, on_conflict="bot")
+
+    def seen_news_ids(self, ids):
+        if not ids:
+            return set()
+        rows = self.db.table("news_scores").select("news_id").in_("news_id", list(ids)).execute().data
+        return {r["news_id"] for r in rows}
+
+    def peak_equity(self):
+        rows = self.db.table("equity_snapshots").select("equity").order("equity", desc=True).limit(1).execute().data
+        return float(rows[0]["equity"]) if rows else None
+
+
+class MemoryStore:
+    """Stand-in used when Supabase isn't configured (and in tests)."""
+
+    def __init__(self, verbose=True):
+        self.tables, self.state, self.verbose = {}, {}, verbose
+
+    def insert(self, table, row):
+        row = dict(row, id=len(self.tables.get(table, [])) + 1)
+        self.tables.setdefault(table, []).append(row)
+        if self.verbose:
+            print(f"[{table}] {json.dumps(_clean(row), default=str)}")
+        return row
+
+    def upsert(self, table, row, on_conflict):
+        self.insert(table, row)
+
+    def update(self, table, match, values):
+        for row in self.tables.get(table, []):
+            if all(row.get(k) == v for k, v in match.items()):
+                row.update(values)
+
+    def get_state(self, bot):
+        return json.loads(json.dumps(self.state.get(bot, {})))
+
+    def set_state(self, bot, state):
+        self.state[bot] = json.loads(json.dumps(state, default=str))
+
+    def seen_news_ids(self, ids):
+        return {r["news_id"] for r in self.tables.get("news_scores", [])} & set(ids)
+
+    def peak_equity(self):
+        values = [r["equity"] for r in self.tables.get("equity_snapshots", [])]
+        return max(values) if values else None
+
+
+def make_store(settings):
+    if settings.supabase_url and settings.supabase_key:
+        return SupabaseStore(settings.supabase_url, settings.supabase_key)
+    print("Supabase not configured: printing records instead of saving them.")
+    return MemoryStore()

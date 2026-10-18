@@ -1,0 +1,97 @@
+-- Mackie_Bot tables. Paste this whole file into Supabase > SQL Editor > New query, then Run.
+-- Row level security is switched on with no policies, so only the service key (bots + dashboard) can read or write.
+
+create table if not exists bot_runs (
+  id bigint generated always as identity primary key,
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  status text not null,            -- running | ok | error
+  bots jsonb,
+  message text
+);
+
+create table if not exists signals (
+  id bigint generated always as identity primary key,
+  run_id bigint references bot_runs(id) on delete set null,
+  ts timestamptz not null default now(),
+  bot text not null,                -- intraday | weekly | news
+  symbol text not null,
+  action text not null,             -- buy | close | hold | target
+  reason text,
+  details jsonb
+);
+
+create table if not exists orders (
+  id bigint generated always as identity primary key,
+  run_id bigint references bot_runs(id) on delete set null,
+  submitted_at timestamptz not null default now(),
+  bot text not null,
+  symbol text not null,
+  side text,
+  qty numeric,
+  notional numeric,
+  status text,                      -- Alpaca status, or rejected_by_risk
+  reason text,
+  alpaca_order_id text,
+  client_order_id text
+);
+
+create table if not exists news_scores (
+  id bigint generated always as identity primary key,
+  news_id text not null,
+  symbol text not null,
+  ts timestamptz not null default now(),
+  published_at timestamptz,
+  headline text,
+  source text,
+  url text,
+  sentiment numeric,
+  confidence numeric,
+  materiality text,
+  reasoning text,
+  model text,
+  acted boolean default false,
+  unique (news_id, symbol)
+);
+
+create table if not exists equity_snapshots (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  equity numeric not null,
+  last_equity numeric,
+  cash numeric,
+  buying_power numeric,
+  spy_price numeric
+);
+
+create table if not exists position_snapshots (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  bot text,
+  symbol text not null,
+  qty numeric,
+  avg_entry_price numeric,
+  market_value numeric,
+  current_price numeric,
+  unrealized_pl numeric
+);
+
+create table if not exists bot_state (
+  bot text primary key,
+  state jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now()
+);
+
+create index if not exists signals_ts on signals (ts desc);
+create index if not exists orders_ts on orders (submitted_at desc);
+create index if not exists news_scores_ts on news_scores (ts desc);
+create index if not exists equity_ts on equity_snapshots (ts);
+create index if not exists positions_ts on position_snapshots (ts desc);
+
+alter table bot_runs enable row level security;
+alter table signals enable row level security;
+alter table orders enable row level security;
+alter table news_scores enable row level security;
+alter table equity_snapshots enable row level security;
+alter table position_snapshots enable row level security;
+alter table bot_state enable row level security;

@@ -1,0 +1,9 @@
+alpaca-py>=0.44
+anthropic>=1.15
+supabase>=2.33
+pandas>=2.2
+numpy>=2.0
+pydantic>=2.13
+python-dotenv>=1.2
+streamlit>=1.66
+plotly>=7.1
