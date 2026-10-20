@@ -3,6 +3,8 @@
 Every strategy returns a table of target weights (date x ticker, 1.0 = 100% of the account). The engine holds
 those weights from the next day (no look-ahead) and charges a cost on every change.
 """
+from dataclasses import dataclass, field
+
 import numpy as np
 import pandas as pd
 
@@ -35,6 +37,18 @@ def scorecard(net, held, start=None, end=None):
         "Trades per year": entries / years,
         "$10k becomes": 10_000 * equity.iloc[-1],
     }
+
+
+def match_volatility(net, target_vol, cash=None, start=None, end=None, max_k=None):
+    """Scale a strategy so its volatility over [start, end] matches target_vol, e.g. SPY's.
+
+    Above 1x the extra exposure is borrowed at the cash rate, below 1x the rest sits in cash. Measure the scale on
+    in-sample dates only, otherwise it peeks at the future. Real borrowing costs more than the cash rate."""
+    vol = net.loc[start:end].std() * np.sqrt(252)
+    k = target_vol / vol if vol > 0 else 1.0
+    k = min(k, max_k) if max_k else k
+    cash = 0.0 if cash is None else cash.reindex(net.index).fillna(0.0)
+    return k * net - (k - 1) * cash, k
 
 
 def _empty(close):
@@ -103,11 +117,49 @@ def breakout(close, tickers=("SPY", "QQQ", "EFA", "TLT", "GLD"), entry_days=55, 
     return w
 
 
+@dataclass
+class Param:
+    label: str
+    default: int
+    low: int
+    high: int
+    step: int = 1
+
+
+@dataclass
+class Strategy:
+    fn: object
+    tickers: tuple
+    params: dict = field(default_factory=dict)
+    about: str = ""
+
+    def run(self, close, **values):
+        return self.fn(close, **{k: values.get(k, p.default) for k, p in self.params.items()})
+
+    def label(self, name, **values):
+        if not self.params:
+            return name
+        return f"{name} ({', '.join(str(values.get(k, p.default)) for k, p in self.params.items())})"
+
+
 STRATEGIES = {
-    "Buy & hold SPY": buy_and_hold,
-    "Trend filter (200-day)": trend_filter,
-    "Dual momentum": dual_momentum,
-    "RSI(2) reversion": rsi2_reversion,
-    "Breakout (55/20)": breakout,
+    "Buy & hold SPY": Strategy(buy_and_hold, ("SPY",), about="The benchmark: own SPY all the time."),
+    "Trend filter": Strategy(
+        trend_filter, ("SPY",), {"days": Param("Trend length (days)", 200, 50, 300, 10)},
+        "Own SPY while it's above its moving average, otherwise hold cash."),
+    "Dual momentum": Strategy(
+        dual_momentum, ("SPY", "EFA", "AGG", "SHY"), {"lookback": Param("Momentum lookback (days)", 252, 63, 378, 21)},
+        "Each month, hold whichever of SPY or EFA rose more, if it beat SHY; otherwise bonds (AGG)."),
+    "RSI(2) reversion": Strategy(
+        rsi2_reversion, ("SPY", "QQQ", "IWM"),
+        {"entry_below": Param("Buy when RSI(2) is below", 10, 2, 30, 1),
+         "trend_days": Param("Only in uptrends above this average (days)", 200, 50, 300, 10),
+         "exit_days": Param("Sell when back above this average (days)", 5, 2, 20, 1)},
+        "Buy sharp dips in an uptrend, sell on the bounce."),
+    "Breakout": Strategy(
+        breakout, ("SPY", "QQQ", "EFA", "TLT", "GLD"),
+        {"entry_days": Param("Buy at a new high over (days)", 55, 20, 120, 5),
+         "exit_days": Param("Sell at a new low over (days)", 20, 5, 60, 5)},
+        "Turtle-style: buy new highs, sell new lows, across stocks, bonds and gold."),
 }
 TICKERS = ["SPY", "QQQ", "IWM", "EFA", "TLT", "GLD", "AGG", "SHY"]

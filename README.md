@@ -37,7 +37,8 @@ To pause all trading without changing code, add a repository variable `TRADING_E
 
 - **Overview:** account value vs SPY, today's profit or loss, open positions, recent orders, and whether the last bot run worked.
 - **Bots:** one tab per bot with its orders and decisions; the news tab shows every headline Claude scored and why.
-- **Backtest lab:** the four daily strategies from the notebook on Alpaca prices since 2016, with sliders for costs, the trend length and the in-sample/out-of-sample split.
+- **Backtest lab:** the four daily strategies vs buy-and-hold SPY on Yahoo prices back to 1993 (or Alpaca since 2016). Every strategy has its own settings; press Run backtest to apply them. The "At the same risk as SPY" table scales each strategy to SPY's swings, which is how a safer, slower strategy can still beat SPY.
+- **Day-trading lab:** opening range breakout, gap fade and VWAP reversion on 5-minute Alpaca bars (up to 10 years), one trade per symbol per day and flat by 15:50 ET.
 
 ## Things to know
 
@@ -49,7 +50,8 @@ To pause all trading without changing code, add a repository variable `TRADING_E
 ## Layout
 
 ```
-mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring
+mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring,
+                   plus the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines
 dashboard/         Streamlit app (Overview.py + pages/)
 sql/schema.sql     Supabase tables
 .github/workflows  tick.yml (runs the bots) and ci.yml (tests)
