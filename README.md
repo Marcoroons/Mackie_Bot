@@ -31,13 +31,17 @@ Alpaca's free plan covers price data and news, so no separate news or price API 
 3. **First run:** Actions tab > Trading tick > Run workflow (tick "Rebalance the weekly bot now" if you want it to buy straight away). The bots only trade while the US market is open; outside market hours a run just records a snapshot.
 4. **Dashboard:** on [share.streamlit.io](https://share.streamlit.io), create an app from this repo with main file `dashboard/Overview.py`, then paste the keys into the app's Secrets (format in [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example)).
 
+**Backtesting the news trader:** it needs past headlines scored by Claude. If you set up Supabase before this was added, run `sql/schema.sql` again (it only adds what's missing). Then Actions > Backfill news scores > Run workflow. Each headline is one Claude call, roughly a cent with the default model, so the default run of 500 headlines costs about $5. Headlines from before the model's training cutoff may be scored with hindsight, so the page can show only the period after it.
+
 To pause all trading without changing code, add a repository variable `TRADING_ENABLED` = `false` (Settings > Secrets and variables > Actions > Variables).
 
 ## Dashboard pages
 
 - **Overview:** account value vs SPY, today's profit or loss, open positions, recent orders, and whether the last bot run worked.
 - **Bots:** one tab per bot with its orders and decisions; the news tab shows every headline Claude scored and why.
-- **Backtest lab:** the four daily strategies from the notebook on Alpaca prices since 2016, with sliders for costs, the trend length and the in-sample/out-of-sample split.
+- **Backtest lab:** the four daily strategies vs buy-and-hold SPY on Yahoo prices back to 1993 (or Alpaca since 2016). Every strategy has its own settings; press Run backtest to apply them. The "At the same risk as SPY" table scales each strategy to SPY's swings, which is how a safer, slower strategy can still beat SPY.
+- **Bot backtests:** the minute, weekly and news bots replayed on history with their real rules, sizes and 30/40/30 split, alone and as one account, against holding SPY. The news trader needs scored headlines first (see below).
+- **Day-trading lab:** opening range breakout, gap fade and VWAP reversion on 5-minute Alpaca bars (up to 10 years), one trade per symbol per day and flat by 15:50 ET.
 
 ## Things to know
 
@@ -49,10 +53,11 @@ To pause all trading without changing code, add a repository variable `TRADING_E
 ## Layout
 
 ```
-mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring
+mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring,
+                   plus the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines
 dashboard/         Streamlit app (Overview.py + pages/)
 sql/schema.sql     Supabase tables
-.github/workflows  tick.yml (runs the bots) and ci.yml (tests)
+.github/workflows  tick.yml (runs the bots), backfill-news.yml (scores past headlines) and ci.yml (tests)
 notebooks/         the original strategy lab notebook
 tests/             tests using a fake broker
 ```

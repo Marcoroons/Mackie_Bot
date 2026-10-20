@@ -40,11 +40,12 @@ class SupabaseStore:
     def set_state(self, bot, state):
         self.upsert("bot_state", {"bot": bot, "state": state, "updated_at": now()}, on_conflict="bot")
 
-    def seen_news_ids(self, ids):
-        if not ids:
-            return set()
-        rows = self.db.table("news_scores").select("news_id").in_("news_id", list(ids)).execute().data
-        return {r["news_id"] for r in rows}
+    def seen_news_ids(self, ids, table="news_scores"):
+        ids, seen = list(ids), set()
+        for i in range(0, len(ids), 200):  # keep each request URL short
+            rows = self.db.table(table).select("news_id").in_("news_id", ids[i:i + 200]).execute().data
+            seen |= {r["news_id"] for r in rows}
+        return seen
 
     def peak_equity(self):
         rows = self.db.table("equity_snapshots").select("equity").order("equity", desc=True).limit(1).execute().data
@@ -78,8 +79,8 @@ class MemoryStore:
     def set_state(self, bot, state):
         self.state[bot] = json.loads(json.dumps(state, default=str))
 
-    def seen_news_ids(self, ids):
-        return {r["news_id"] for r in self.tables.get("news_scores", [])} & set(ids)
+    def seen_news_ids(self, ids, table="news_scores"):
+        return {r["news_id"] for r in self.tables.get(table, [])} & set(ids)
 
     def peak_equity(self):
         values = [r["equity"] for r in self.tables.get("equity_snapshots", [])]

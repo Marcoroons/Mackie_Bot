@@ -82,9 +82,28 @@ create table if not exists bot_state (
   updated_at timestamptz default now()
 );
 
+-- Past headlines scored by Claude for the news bot's backtest (filled by `python -m mackie backfill-news`)
+create table if not exists news_history (
+  id bigint generated always as identity primary key,
+  news_id text not null,
+  symbol text not null,
+  ts timestamptz not null default now(),
+  published_at timestamptz not null,
+  headline text,
+  source text,
+  url text,
+  sentiment numeric,
+  confidence numeric,
+  materiality text,
+  reasoning text,
+  model text,
+  unique (news_id, symbol)
+);
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);
+create index if not exists news_history_published on news_history (published_at);
 create index if not exists equity_ts on equity_snapshots (ts);
 create index if not exists positions_ts on position_snapshots (ts desc);
 
@@ -92,6 +111,7 @@ alter table bot_runs enable row level security;
 alter table signals enable row level security;
 alter table orders enable row level security;
 alter table news_scores enable row level security;
+alter table news_history enable row level security;
 alter table equity_snapshots enable row level security;
 alter table position_snapshots enable row level security;
 alter table bot_state enable row level security;

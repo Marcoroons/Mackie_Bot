@@ -1,0 +1,37 @@
+# Scores past headlines with Claude so the Bot backtests page can replay the news trader.
+# Run it by hand: Actions > Backfill news scores > Run workflow. Each headline is one Claude call
+# (roughly a cent with the default model), so start small and raise "max" once the numbers look right.
+name: Backfill news scores
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many days back to score"
+        default: "90"
+      max:
+        description: "Most headlines to score in this run"
+        default: "500"
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Score headlines
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          DAYS: ${{ inputs.days }}
+          MAX: ${{ inputs.max }}
+        run: python -m mackie backfill-news --days "$DAYS" --max "$MAX"

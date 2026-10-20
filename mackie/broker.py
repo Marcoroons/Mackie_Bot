@@ -76,8 +76,8 @@ class AlpacaBroker:
         return pd.DataFrame({s: b["close"] for s, b in bars.items() if not b.empty}).dropna()
 
     # News (Benzinga via Alpaca)
-    def latest_news(self, symbols, since):
-        result = self.news.get_news(NewsRequest(symbols=",".join(symbols), start=since, limit=50, sort="asc"))
+    def latest_news(self, symbols, since, until=None, limit=50):
+        result = self.news.get_news(NewsRequest(symbols=",".join(symbols), start=since, end=until, limit=limit, sort="asc"))
         articles = result.data.get("news", []) if hasattr(result, "data") else []
         return [
             {

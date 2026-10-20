@@ -4,6 +4,7 @@
     python -m mackie tick --only news        # run one bot
     python -m mackie tick --force-weekly     # rebalance the weekly bot now
     python -m mackie loop --every 60         # run continuously, for an always-on machine (true minute trading)
+    python -m mackie backfill-news --days 90 # score past headlines with Claude for the news bot's backtest
 """
 import argparse
 import time
@@ -16,10 +17,12 @@ from .store import make_store
 
 def main():
     parser = argparse.ArgumentParser(prog="mackie")
-    parser.add_argument("command", choices=["tick", "loop"])
+    parser.add_argument("command", choices=["tick", "loop", "backfill-news"])
     parser.add_argument("--only", choices=BOTS, action="append", help="run only these bots")
     parser.add_argument("--force-weekly", action="store_true", help="rebalance the weekly bot even if done this week")
     parser.add_argument("--every", type=int, default=60, help="seconds between ticks in loop mode")
+    parser.add_argument("--days", type=int, default=90, help="backfill-news: how far back to go")
+    parser.add_argument("--max", type=int, default=500, help="backfill-news: most headlines to score this run")
     args = parser.parse_args()
 
     settings = Settings()
@@ -30,6 +33,14 @@ def main():
         from .sentiment import SentimentScorer
 
         scorer = SentimentScorer(settings)
+
+    if args.command == "backfill-news":
+        if scorer is None:
+            raise SystemExit("backfill-news needs ANTHROPIC_API_KEY")
+        from .news_backfill import backfill
+
+        backfill(settings, broker, store, scorer, days=args.days, max_articles=args.max)
+        return
 
     while True:
         status = tick(settings, broker, store, scorer, only=args.only, force_weekly=args.force_weekly)

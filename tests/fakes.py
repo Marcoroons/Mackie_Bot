@@ -45,8 +45,8 @@ class FakeBroker:
     def latest_prices(self, symbols):
         return {s: 100.0 for s in symbols}
 
-    def latest_news(self, symbols, since):
-        return [n for n in self._news if n["created_at"] >= since]
+    def latest_news(self, symbols, since, until=None, limit=50):
+        return [n for n in self._news if n["created_at"] >= since and (until is None or n["created_at"] < until)]
 
     def _fill(self, symbol, qty, price=100.0):
         self.pos[symbol] = {"qty": qty, "avg_entry_price": price, "market_value": qty * price, "current_price": price, "unrealized_pl": 0.0}
