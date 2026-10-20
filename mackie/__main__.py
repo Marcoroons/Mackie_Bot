@@ -5,6 +5,7 @@
     python -m mackie tick --force-weekly     # rebalance the weekly bot now
     python -m mackie loop --every 60         # run continuously, for an always-on machine (true minute trading)
     python -m mackie backfill-news --days 90 # score past headlines with Claude for the news bot's backtest
+    python -m mackie research                # one round of Claude strategy research
 """
 import argparse
 import time
@@ -17,12 +18,13 @@ from .store import make_store
 
 def main():
     parser = argparse.ArgumentParser(prog="mackie")
-    parser.add_argument("command", choices=["tick", "loop", "backfill-news"])
+    parser.add_argument("command", choices=["tick", "loop", "backfill-news", "research"])
     parser.add_argument("--only", choices=BOTS, action="append", help="run only these bots")
     parser.add_argument("--force-weekly", action="store_true", help="rebalance the weekly bot even if done this week")
     parser.add_argument("--every", type=int, default=60, help="seconds between ticks in loop mode")
     parser.add_argument("--days", type=int, default=90, help="backfill-news: how far back to go")
     parser.add_argument("--max", type=int, default=500, help="backfill-news: most headlines to score this run")
+    parser.add_argument("--per-round", type=int, default=8, help="research: recipes Claude proposes per round")
     args = parser.parse_args()
 
     settings = Settings()
@@ -33,6 +35,17 @@ def main():
         from .sentiment import SentimentScorer
 
         scorer = SentimentScorer(settings)
+
+    if args.command == "research":
+        if not settings.anthropic_key:
+            raise SystemExit("research needs ANTHROPIC_API_KEY")
+        from . import history
+        from .research import engine
+        from .research.loop import run_round
+        from .research.researcher import Researcher
+
+        run_round(store, Researcher(settings), history.yahoo_closes(engine.UNIVERSE), args.per_round)
+        return
 
     if args.command == "backfill-news":
         if scorer is None:

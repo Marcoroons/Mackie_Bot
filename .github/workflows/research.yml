@@ -1,0 +1,40 @@
+# Claude strategy research: each run asks Claude for new strategy recipes, backtests them on ETF history back to
+# 1995, and promotes only the ones that also beat SPY on years Claude never saw. Results show on the dashboard's
+# Research page. One run is one Claude call (well under a dollar). Pause it with Actions > Strategy research >
+# "..." > Disable workflow.
+name: Strategy research
+
+on:
+  schedule:
+    - cron: "0 6 * * *"  # every night
+  workflow_dispatch:
+    inputs:
+      per_round:
+        description: "How many strategies Claude proposes"
+        default: "8"
+
+concurrency:
+  group: research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Research round
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          PER_ROUND: ${{ inputs.per_round || '8' }}
+        run: python -m mackie research --per-round "$PER_ROUND"
