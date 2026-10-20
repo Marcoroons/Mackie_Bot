@@ -92,7 +92,8 @@ def simulate(day, signal, cost):
             break
     if exit_price is None:
         exit_price, exit_time = day["close"].iloc[-1], day.index[-1]
-    return {"entry_time": entry_time, "entry": entry, "exit_time": exit_time, "exit": exit_price, "exit_reason": why,
+    return {"entry_time": entry_time, "entry": entry, "stop": signal.stop, "exit_time": exit_time, "exit": exit_price,
+            "exit_reason": why,
             "return": exit_price / entry - 1 - 2 * cost}
 
 

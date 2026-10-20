@@ -67,11 +67,12 @@ def trend_filter(close, ticker="SPY", days=200):
     return w
 
 
-def dual_momentum(close, risky=("SPY", "EFA"), safe="AGG", cash="SHY", lookback=252):
+def dual_momentum(close, risky=("SPY", "EFA"), safe="AGG", cash="SHY", lookback=252, every="M"):
+    """Rebalance at the last close of each month (every="M") or week ("W", what the weekly bot does)."""
     momentum = close.pct_change(lookback)
-    month_ends = close.groupby(close.index.to_period("M")).tail(1).index
+    rebalance_days = close.groupby(close.index.to_period(every)).tail(1).index
     w = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
-    for day in month_ends:
+    for day in rebalance_days:
         m = momentum.loc[day]
         if m[list(risky) + [cash]].isna().any():
             continue

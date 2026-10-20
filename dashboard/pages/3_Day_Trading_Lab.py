@@ -1,11 +1,10 @@
 """Day-trading lab: intraday rules on 5-minute Alpaca bars, one trade per symbol per day, flat before the close."""
-from datetime import datetime, timedelta, timezone
-
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from common import BENCHMARK, COLORS, require_password, secret
 
+from mackie import history
 from mackie import intraday_backtest as ib
 
 st.set_page_config(page_title="Day-trading lab", layout="wide")
@@ -19,23 +18,8 @@ SYMBOLS = ["SPY", "QQQ", "IWM", "DIA"]
 
 @st.cache_data(ttl=12 * 3600, show_spinner="Downloading 5-minute bars from Alpaca (a few years takes a minute)...")
 def load_bars(symbols, years):
-    from alpaca.data.enums import DataFeed
-    from alpaca.data.historical.stock import StockHistoricalDataClient
-    from alpaca.data.requests import StockBarsRequest
-    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
-
-    client = StockHistoricalDataClient(secret("ALPACA_API_KEY"), secret("ALPACA_SECRET_KEY"))
-    end = datetime.now(timezone.utc) - timedelta(minutes=16)
-    df = client.get_stock_bars(StockBarsRequest(symbol_or_symbols=list(symbols), timeframe=TimeFrame(5, TimeFrameUnit.Minute),
-                                                start=end - timedelta(days=365 * years), end=end,
-                                                adjustment="all", feed=DataFeed.SIP)).df
-    out = {}
-    for s in symbols:
-        if s in df.index.get_level_values("symbol"):
-            bars = df.xs(s, level="symbol")
-            bars.index = bars.index.tz_convert("America/New_York")
-            out[s] = bars
-    return out
+    start = pd.Timestamp.now() - pd.Timedelta(days=365 * years)
+    return history.alpaca_bars(secret("ALPACA_API_KEY"), secret("ALPACA_SECRET_KEY"), symbols, start, minutes=5)
 
 
 if not (secret("ALPACA_API_KEY") and secret("ALPACA_SECRET_KEY")):

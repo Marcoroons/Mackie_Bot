@@ -42,3 +42,28 @@ def alpaca_closes(key, secret, tickers, start="2016-01-01"):
 def first_full_date(closes, tickers):
     """First date where every ticker has a price."""
     return closes[list(tickers)].dropna().index.min()
+
+
+def alpaca_bars(key, secret, symbols, start, minutes=None):
+    """OHLCV bars per symbol from Alpaca's full-market feed: `minutes`-minute bars in New York time, or daily bars
+    indexed by date when minutes is None. Minute data starts in 2016."""
+    from alpaca.data.enums import DataFeed
+    from alpaca.data.historical.stock import StockHistoricalDataClient
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+
+    client = StockHistoricalDataClient(key, secret)
+    end = datetime.now(timezone.utc) - timedelta(minutes=16)
+    timeframe = TimeFrame(minutes, TimeFrameUnit.Minute) if minutes else TimeFrame.Day
+    df = client.get_stock_bars(StockBarsRequest(symbol_or_symbols=list(symbols), timeframe=timeframe,
+                                                start=pd.Timestamp(start).to_pydatetime(), end=end,
+                                                adjustment="all", feed=DataFeed.SIP)).df
+    out = {}
+    for s in symbols:
+        if df.empty or s not in df.index.get_level_values("symbol"):
+            continue
+        bars = df.xs(s, level="symbol").tz_convert("America/New_York")
+        if not minutes:
+            bars.index = bars.index.normalize().tz_localize(None)
+        out[s] = bars
+    return out
