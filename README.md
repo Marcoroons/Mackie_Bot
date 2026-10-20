@@ -33,6 +33,8 @@ Alpaca's free plan covers price data and news, so no separate news or price API 
 
 **Backtesting the news trader:** it needs past headlines scored by Claude. If you set up Supabase before this was added, run `sql/schema.sql` again (it only adds what's missing). Then Actions > Backfill news scores > Run workflow. Each headline is one Claude call, roughly a cent with the default model, so the default run of 500 headlines costs about $5. Headlines from before the model's training cutoff may be scored with hindsight, so the page can show only the period after it.
 
+**Claude strategy research:** every night (and whenever you run Actions > Strategy research), Claude reads the results so far and proposes new ETF strategies built from tested pieces: trend, momentum (long the leaders, short the laggards), dip-buying, breakouts, a market filter, volatility targeting, leverage up to 3x and shorting. Each one is backtested with trading costs, margin interest and borrow fees. Claude sees full results for 1995-2012, only a summary for 2013-2019, and never 2020 to today. Code, not Claude, decides what gets promoted: it must beat SPY's Sharpe in 2013-2019, pass a deflated-Sharpe test that counts every strategy tried, survive its settings being nudged 20% either way, and then beat SPY once on 2020 to today. One round is one Claude call. Options aren't in the loop yet: Alpaca's free options history only starts in 2024.
+
 To pause all trading without changing code, add a repository variable `TRADING_ENABLED` = `false` (Settings > Secrets and variables > Actions > Variables).
 
 ## Dashboard pages
@@ -41,6 +43,7 @@ To pause all trading without changing code, add a repository variable `TRADING_E
 - **Bots:** one tab per bot with its orders and decisions; the news tab shows every headline Claude scored and why.
 - **Backtest lab:** the four daily strategies vs buy-and-hold SPY on Yahoo prices back to 1993 (or Alpaca since 2016). Every strategy has its own settings; press Run backtest to apply them. The "At the same risk as SPY" table scales each strategy to SPY's swings, which is how a safer, slower strategy can still beat SPY.
 - **Bot backtests:** the minute, weekly and news bots replayed on history with their real rules, sizes and 30/40/30 split, alone and as one account, against holding SPY. The news trader needs scored headlines first (see below).
+- **Research:** every strategy Claude has proposed in the nightly research loop, how it scored, and which ones beat SPY on the locked 2020-to-today years (see below).
 - **Day-trading lab:** opening range breakout, gap fade and VWAP reversion on 5-minute Alpaca bars (up to 10 years), one trade per symbol per day and flat by 15:50 ET.
 
 ## Things to know
@@ -54,10 +57,12 @@ To pause all trading without changing code, add a repository variable `TRADING_E
 
 ```
 mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring,
-                   plus the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines
+                   the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines, and research/ (Claude's
+                   strategy research loop)
 dashboard/         Streamlit app (Overview.py + pages/)
 sql/schema.sql     Supabase tables
-.github/workflows  tick.yml (runs the bots), backfill-news.yml (scores past headlines) and ci.yml (tests)
+.github/workflows  tick.yml (runs the bots), research.yml (nightly Claude research), backfill-news.yml (scores past
+                   headlines) and ci.yml (tests)
 notebooks/         the original strategy lab notebook
 tests/             tests using a fake broker
 ```

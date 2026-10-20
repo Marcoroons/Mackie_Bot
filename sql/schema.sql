@@ -100,6 +100,28 @@ create table if not exists news_history (
   unique (news_id, symbol)
 );
 
+-- Claude research loop (`python -m mackie research`)
+create table if not exists research_rounds (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  model text,
+  notes text
+);
+
+create table if not exists research_trials (
+  id bigint generated always as identity primary key,
+  round_id bigint references research_rounds (id),
+  ts timestamptz not null default now(),
+  name text,
+  hypothesis text,
+  recipe jsonb not null,
+  train jsonb,
+  validation jsonb,
+  holdout jsonb,
+  dsr numeric,
+  status text  -- tested | promoted | failed_holdout
+);
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);
@@ -112,6 +134,8 @@ alter table signals enable row level security;
 alter table orders enable row level security;
 alter table news_scores enable row level security;
 alter table news_history enable row level security;
+alter table research_rounds enable row level security;
+alter table research_trials enable row level security;
 alter table equity_snapshots enable row level security;
 alter table position_snapshots enable row level security;
 alter table bot_state enable row level security;

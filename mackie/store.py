@@ -47,6 +47,17 @@ class SupabaseStore:
             seen |= {r["news_id"] for r in rows}
         return seen
 
+    def rows(self, table, order="id", desc=False, limit=10_000):
+        out, page = [], 0
+        while len(out) < limit:
+            lo = page * 1000
+            batch = self.db.table(table).select("*").order(order, desc=desc).range(lo, lo + 999).execute().data
+            out += batch
+            if len(batch) < 1000:
+                break
+            page += 1
+        return out[:limit]
+
     def peak_equity(self):
         rows = self.db.table("equity_snapshots").select("equity").order("equity", desc=True).limit(1).execute().data
         return float(rows[0]["equity"]) if rows else None
@@ -81,6 +92,10 @@ class MemoryStore:
 
     def seen_news_ids(self, ids, table="news_scores"):
         return {r["news_id"] for r in self.tables.get(table, [])} & set(ids)
+
+    def rows(self, table, order="id", desc=False, limit=10_000):
+        rows = sorted(self.tables.get(table, []), key=lambda r: r.get(order) or 0, reverse=desc)
+        return rows[:limit]
 
     def peak_equity(self):
         values = [r["equity"] for r in self.tables.get("equity_snapshots", [])]
