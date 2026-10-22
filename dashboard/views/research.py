@@ -4,13 +4,11 @@ import json
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from common import BENCHMARK, COLORS, require_password, supabase
+from common import BENCHMARK, COLORS, supabase
 
 from mackie import history
 from mackie.research import engine
 
-st.set_page_config(page_title="Research", layout="wide")
-require_password()
 st.title("Strategy research")
 st.caption("Each night Claude proposes new strategies, they're backtested with costs, margin interest and borrow fees, "
            "and only those that beat SPY on years Claude never saw (2020 to today) get promoted. "

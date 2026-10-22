@@ -46,6 +46,28 @@ def supabase():
     return create_client(url, key)
 
 
+@st.cache_resource
+def store():
+    """The same storage the bots use. MACKIE_TEST_STORE=memory keeps everything in memory (tests)."""
+    if os.environ.get("MACKIE_TEST_STORE") == "memory":
+        from mackie.store import MemoryStore
+
+        return MemoryStore(verbose=False)
+    url, key = secret("SUPABASE_URL"), secret("SUPABASE_SERVICE_KEY")
+    if not (url and key):
+        st.error("Add SUPABASE_URL and SUPABASE_SERVICE_KEY to the app's secrets.")
+        st.stop()
+    from mackie.store import SupabaseStore
+
+    return SupabaseStore(url, key)
+
+
+def info(label, text):
+    """A small info button that opens an explanation when clicked."""
+    with st.popover(f":material/info: {label}"):
+        st.markdown(text)
+
+
 @st.cache_data(ttl=60)
 def read(table, order="id", desc=True, limit=1000, since=None, ts_col="ts"):
     q = supabase().table(table).select("*")
