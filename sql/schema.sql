@@ -122,6 +122,44 @@ create table if not exists research_trials (
   status text  -- tested | promoted | failed_holdout
 );
 
+-- Day trading studio: strategies (with every version), Claude's chats, carrot points and lessons
+create table if not exists daytrade_strategies (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  name text,
+  spec jsonb,                       -- null for a declined suggestion
+  reasoning text,
+  author text,                      -- you | claude | starter
+  status text,                      -- active | archived | declined
+  suggestion text,
+  versions jsonb,
+  last_result jsonb,
+  best_score integer,
+  exam jsonb
+);
+
+create table if not exists daytrade_chats (
+  key text primary key,             -- coach | strategy:<id>
+  updated_at timestamptz not null default now(),
+  messages jsonb
+);
+
+create table if not exists daytrade_prizes (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  strategy_id bigint,
+  points integer not null,
+  reason text
+);
+
+create table if not exists daytrade_lessons (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  strategy_id bigint,
+  lesson text
+);
+
 -- Precomputed dashboard results (`python -m mackie precompute`, run nightly by the worker)
 create table if not exists results (
   name text primary key,
@@ -147,3 +185,7 @@ alter table results enable row level security;
 alter table equity_snapshots enable row level security;
 alter table position_snapshots enable row level security;
 alter table bot_state enable row level security;
+alter table daytrade_strategies enable row level security;
+alter table daytrade_chats enable row level security;
+alter table daytrade_prizes enable row level security;
+alter table daytrade_lessons enable row level security;

@@ -2,15 +2,13 @@
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from common import BENCHMARK, BOT_COLORS, BOT_NAMES, require_password, secret, supabase
+from common import BENCHMARK, BOT_COLORS, BOT_NAMES, secret, supabase
 
 from mackie import bot_backtest as rb
 from mackie import history
 from mackie import intraday_backtest as ib
 from mackie.config import Settings
 
-st.set_page_config(page_title="Bot backtests", layout="wide")
-require_password()
 st.title("Bot backtests")
 st.caption("Each bot replayed with the same rules, position sizes and share of the account as the live version, "
            "against simply holding SPY. Past results don't predict future ones.")

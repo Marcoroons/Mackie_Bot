@@ -19,7 +19,7 @@ Not financial advice. This trades a paper account; nothing here should touch rea
 | --- | --- | --- |
 | `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | [alpaca.markets](https://alpaca.markets) > Paper Trading > API Keys | GitHub secrets and Streamlit secrets |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase > Project Settings > API (use the `service_role` key) | GitHub secrets and Streamlit secrets |
-| `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | GitHub secrets only |
+| `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | GitHub secrets and Streamlit secrets (for the day trading chat) |
 | `DASHBOARD_PASSWORD` | Make one up | Streamlit secrets only |
 
 Alpaca's free plan covers price data and news, so no separate news or price API is needed. The news bot uses `claude-opus-5-5` by default; set a `CLAUDE_MODEL` environment variable to change it.
@@ -54,12 +54,23 @@ While the worker is running, GitHub's scheduled runs see its heartbeat and skip 
 
 ## Dashboard pages
 
-- **Overview:** account value vs SPY, today's profit or loss, open positions, recent orders, and whether the last bot run worked.
+The menu on the left has three groups: paper trading, day trading and research.
+
+- **Account:** account value vs SPY, today's profit or loss, open positions, recent orders, and whether the last bot run worked.
 - **Bots:** one tab per bot with its orders and decisions; the news tab shows every headline Claude scored and why.
 - **Backtest lab:** the four daily strategies vs buy-and-hold SPY on Yahoo prices back to 1993 (or Alpaca since 2016). Every strategy has its own settings; press Run backtest to apply them. The "At the same risk as SPY" table scales each strategy to SPY's swings, which is how a safer, slower strategy can still beat SPY.
 - **Bot backtests:** the minute, weekly and news bots replayed on history with their real rules, sizes and 30/40/30 split, alone and as one account, against holding SPY. The news trader needs scored headlines first (see below).
 - **Research:** every strategy Claude has proposed in the nightly research loop, how it scored, and which ones beat SPY on the locked 2020-to-today years (see below).
-- **Day-trading lab:** opening range breakout, gap fade and VWAP reversion on 5-minute Alpaca bars (up to 10 years), one trade per symbol per day and flat by 15:50 ET.
+- **Day trading overview:** every day-trading strategy side by side (growth, Sharpe, win rate, average win and loss, profit factor, exam result), their growth on one chart, and Claude's carrot points and lessons.
+- **Suggest a strategy:** describe an idea in your own words. Claude builds it, backtests it over a period it suggests, and accepts it (it gets its own page) or declines it with a reason.
+- **One page per strategy:** what it means and why it should work (the info buttons explain every number), results against buy & hold on the same markets, a chat with Claude to explain or tweak it bit by bit or refine it on its own, editable settings, per-market results, every trade, and every version (any change can be undone).
+
+### How the day trading studio tests and teaches
+
+- Strategies are built from fixed pieces in `mackie/daytrade/spec.py`: 7 entry rules (opening range breakout, gap fade, gap and go, VWAP reversion, VWAP trend, RSI reversion, first-hour momentum), longs and/or shorts, stops, targets, trailing stops, an entry time window, day filters and up to 10 markets (ETFs, sectors, big stocks, commodities and bonds).
+- Each test splits its period: the first 70% is **practice**, the last 30% is the **exam**. Claude tunes on practice only; the exam runs once per saved version and the pass rules are in code (`engine.exam_verdict`).
+- **Carrots:** saving a version that beats the strategy's best practice score earns the improvement as points; passing the exam earns 100 (150 if it also beats buy & hold's Sharpe); failing costs 25. Claude sees its points and the lessons it wrote down at the start of every chat, so it learns across sessions. The model itself isn't retrained.
+- The chat needs `ANTHROPIC_API_KEY` in the Streamlit secrets. Each message can use up to 12 backtests.
 
 ## Things to know
 
@@ -74,7 +85,8 @@ While the worker is running, GitHub's scheduled runs see its heartbeat and skip 
 mackie/            the bots: config, Alpaca broker, Supabase store, risk limits, strategies, Claude news scoring,
                    the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines, and research/ (Claude's
                    strategy research loop)
-dashboard/         Streamlit app (Overview.py + pages/)
+mackie/daytrade/   day trading studio: strategy pieces, backtester, strategy book and Claude coach
+dashboard/         Streamlit app: Overview.py builds the menu, views/ holds the pages
 sql/schema.sql     Supabase tables
 .github/workflows  tick.yml (runs the bots), research.yml (nightly Claude research), backfill-news.yml (scores past
                    headlines) and ci.yml (tests)

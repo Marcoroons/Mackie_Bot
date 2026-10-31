@@ -3,10 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import plotly.express as px
 import streamlit as st
-from common import BOT_NAMES, money, read, require_password
+from common import BOT_NAMES, money, read
 
-st.set_page_config(page_title="Bots", layout="wide")
-require_password()
 st.title("Bots")
 days = st.select_slider("Show the last", options=[1, 3, 7, 14, 30, 90], value=7, format_func=lambda d: f"{d} days")
 since = datetime.now(timezone.utc) - timedelta(days=days)

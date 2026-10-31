@@ -4,13 +4,11 @@ from datetime import date
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from common import BENCHMARK, COLORS, require_password, secret
+from common import BENCHMARK, COLORS, secret
 
 from mackie import backtest as bt
 from mackie import history
 
-st.set_page_config(page_title="Backtest lab", layout="wide")
-require_password()
 st.title("Backtest lab")
 st.caption("Each strategy decides at the close and trades the next day, paying a cost on every change. "
            "Prices are daily and dividend-adjusted. Past results don't predict future ones.")

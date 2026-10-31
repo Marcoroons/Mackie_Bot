@@ -77,6 +77,11 @@ class MemoryStore:
         return row
 
     def upsert(self, table, row, on_conflict):
+        keys = [k.strip() for k in on_conflict.split(",")]
+        for existing in self.tables.get(table, []):
+            if all(existing.get(k) == row.get(k) for k in keys):
+                existing.update(row)
+                return
         self.insert(table, row)
 
     def update(self, table, match, values):
