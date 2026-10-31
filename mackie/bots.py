@@ -203,6 +203,7 @@ BOTS = ("intraday", "weekly", "news")
 
 
 def tick(settings, broker, store, scorer=None, only=None, force_weekly=False):
+    settings = settings.with_overrides(store)  # the website's Settings page can turn trading off or tighten limits
     started = now()
     run = store.insert("bot_runs", {"started_at": started, "status": "running", "bots": list(only or BOTS)})
     run_id = run["id"] if run else None

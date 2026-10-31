@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mackie</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+<aside>
+  <div class="brand"><div class="logo">M</div>Mackie</div>
+  <nav id="nav">
+    <a href="#home" data-v="home">Home</a>
+    <a href="#strategies" data-v="strategies">Strategies</a>
+    <a href="#lab" data-v="lab">Lab</a>
+    <a href="#activity" data-v="activity">Activity</a>
+    <a href="#preferences" data-v="preferences">Settings</a>
+  </nav>
+  <div class="grow"></div>
+  <div class="theme" role="group" aria-label="Theme">
+    <button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button>
+  </div>
+  <div class="mode" id="mode"><b>Paper trading</b>Practice money only. No real trades.</div>
+</aside>
+<nav class="mobile-nav" id="mnav">
+  <a href="#home" data-v="home">Home</a><a href="#strategies" data-v="strategies">Strategies</a><a href="#lab" data-v="lab">Lab</a>
+  <a href="#activity" data-v="activity">Activity</a><a href="#preferences" data-v="preferences">Settings</a>
+</nav>
+
+<main>
+<section class="view col" id="v-home">
+  <div class="head"><div class="t"><h1 id="greet">Hello, Marco</h1><p class="sub">Here is how your bots are doing against the S&amp;P 500.</p></div>
+    <div class="seg" id="period"><button data-p="1W">1W</button><button data-p="1M" class="on">1M</button><button data-p="1Y">1Y</button><button data-p="All">All</button></div></div>
+  <div id="home-body" class="col"><div class="loading">Loading...</div></div>
+</section>
+
+<section class="view col" id="v-strategies">
+  <div class="head"><div class="t"><h1>Strategies</h1><p class="sub">The live bots and your day-trading strategies. Pick one to see what it does, test it or change it.</p></div>
+    <a href="#lab" class="btn" style="text-decoration:none">Ask Claude for a new one</a><button class="btn primary" id="new-strategy">New strategy</button></div>
+  <div class="chips" id="sfilters"></div>
+  <div class="row">
+    <div class="col" style="flex:1;gap:16px;min-width:0" id="slist"><div class="loading">Loading...</div></div>
+    <div class="card panel side" id="spanel"></div>
+  </div>
+  <div id="sresults"></div>
+</section>
+
+<section class="view col" id="v-lab">
+  <div class="head"><div class="t"><h1>Lab</h1><p class="sub">Chat with Claude to invent, test and improve day-trading strategies. It tunes on older data and is graded on newer data it hasn't seen.</p></div>
+    <select class="select-inline" id="lab-topic" aria-label="Topic"></select><button class="btn" id="lab-new">New chat</button></div>
+  <div class="row">
+    <div class="card chat" style="flex:1;min-width:0">
+      <div id="chatlog" class="chat"><div class="loading">Loading...</div></div>
+      <form class="composer" id="composer"><input id="ask" autocomplete="off" placeholder="Describe a strategy idea, or ask Claude to test, tweak or explain one..."><button class="btn primary" id="send">Send</button></form>
+      <div class="chips" id="suggest"></div>
+    </div>
+    <div class="col side" id="lab-side"></div>
+  </div>
+</section>
+
+<section class="view col" id="v-activity">
+  <div class="head"><div class="t"><h1>Activity</h1><p class="sub">Everything your bots and Claude did, newest first.</p></div>
+    <div class="seg" id="aperiod"><button data-d="1" class="on">Today</button><button data-d="7">Week</button><button data-d="30">Month</button></div></div>
+  <div class="chips" id="afilters"></div>
+  <div class="row">
+    <div class="card" style="flex:1;min-width:0" id="alist"><div class="loading">Loading...</div></div>
+    <div class="col side" id="aside"></div>
+  </div>
+</section>
+
+<section class="view col" id="v-preferences">
+  <div class="head"><div class="t"><h1>Settings</h1><p class="sub">Safety limits and connections. These apply to every bot.</p></div><button class="btn primary" id="save-settings">Save changes</button></div>
+  <div class="sgrid" id="settings-body"><div class="loading">Loading...</div></div>
+</section>
+</main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

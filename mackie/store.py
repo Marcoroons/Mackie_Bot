@@ -14,6 +14,15 @@ def _clean(row):
     return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items()}
 
 
+def _as_time(v):
+    if isinstance(v, datetime):
+        return v
+    try:
+        return datetime.fromisoformat(str(v))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
 class SupabaseStore:
     def __init__(self, url, key):
         from supabase import create_client
@@ -58,6 +67,13 @@ class SupabaseStore:
             page += 1
         return out[:limit]
 
+    def recent(self, table, ts_col="ts", since=None, limit=500):
+        """Newest rows first, optionally only those at or after `since`."""
+        q = self.db.table(table).select("*")
+        if since is not None:
+            q = q.gte(ts_col, since.isoformat())
+        return q.order(ts_col, desc=True).limit(limit).execute().data
+
     def peak_equity(self):
         rows = self.db.table("equity_snapshots").select("equity").order("equity", desc=True).limit(1).execute().data
         return float(rows[0]["equity"]) if rows else None
@@ -101,6 +117,10 @@ class MemoryStore:
     def rows(self, table, order="id", desc=False, limit=10_000):
         rows = sorted(self.tables.get(table, []), key=lambda r: r.get(order) or 0, reverse=desc)
         return rows[:limit]
+
+    def recent(self, table, ts_col="ts", since=None, limit=500):
+        rows = [r for r in self.tables.get(table, []) if since is None or _as_time(r.get(ts_col)) >= since]
+        return sorted(rows, key=lambda r: _as_time(r.get(ts_col)), reverse=True)[:limit]
 
     def peak_equity(self):
         values = [r["equity"] for r in self.tables.get("equity_snapshots", [])]

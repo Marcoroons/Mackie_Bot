@@ -15,7 +15,7 @@ class RiskManager:
     def _halt_reason(self):
         equity, last = self.account["equity"], self.account["last_equity"]
         if not self.s.trading_enabled:
-            return "TRADING_ENABLED is false"
+            return "trading is turned off"
         if last and (equity - last) / last <= -self.s.daily_loss_limit:
             return f"daily loss limit hit ({(equity - last) / last:.1%} today)"
         if self.peak and (equity - self.peak) / self.peak <= -self.s.max_drawdown:

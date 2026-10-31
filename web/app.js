@@ -1,0 +1,534 @@
+// Mackie web app. Talks to the API on Railway through /api (Vercel forwards it; see vercel.json).
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const cap = v => { const s = String(v ?? ""); return s.charAt(0).toUpperCase() + s.slice(1); };
+const pct = (v, d = 1) => v == null || isNaN(v) ? "-" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(d)}%`;
+const pctPlain = (v, d = 0) => v == null || isNaN(v) ? "-" : `${(v * 100).toFixed(d)}%`;
+const money = v => v == null || isNaN(v) ? "-" : `${v < 0 ? "-" : ""}$${Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 0})}`;
+const num = (v, d = 2) => v == null || isNaN(v) ? "-" : Number(v).toFixed(d);
+const tone = v => v == null ? "" : v < 0 ? "r" : "g";
+const info = tip => `<span class="info" data-tip="${esc(tip)}">i</span>`;
+
+let catalog = null;
+const state = {period: "1M", sfilter: "All", sel: null, strategies: null, labKey: "coach", busy: false, adays: 1, afilter: "All"};
+
+// API
+
+function token() { try { return localStorage.getItem("mackie-token") || ""; } catch (e) { return ""; } }
+
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, {...opts, headers: {"Content-Type": "application/json", Authorization: `Bearer ${token()}`, ...(opts.headers || {})},
+                                          body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body});
+  if (res.status === 401 && path !== "/login") { showLogin(); throw new Error("Please log in."); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : Array.isArray(data.detail) ? data.detail.map(d => d.msg).join("; ") : `Error ${res.status}`);
+  return data;
+}
+
+async function waitJob(id, onEvent) {
+  let seen = 0;
+  for (;;) {
+    const j = await api(`/jobs/${id}`);
+    j.events.slice(seen).forEach(onEvent || (() => {}));
+    seen = j.events.length;
+    if (j.status === "done") return j.result;
+    if (j.status === "failed") throw new Error(j.error || "Something went wrong.");
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+function toast(msg) {
+  const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+function showLogin() {
+  if ($(".login")) return;
+  const el = document.createElement("div"); el.className = "login";
+  el.innerHTML = `<form class="card"><div class="brand" style="padding:0"><div class="logo">M</div>Mackie</div>
+    <div class="label">Password</div><input type="password" id="pw" autofocus><div id="pwerr"></div><button class="btn primary">Log in</button></form>`;
+  document.body.appendChild(el);
+  el.querySelector("form").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const {token: t} = await api("/login", {method: "POST", body: {password: $("#pw").value}});
+      try { localStorage.setItem("mackie-token", t); } catch (err) {}
+      el.remove(); route();
+    } catch (err) { $("#pwerr").innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+  };
+}
+
+// Small pieces
+
+function chart(lines, {height = 200, shadeFrom = null} = {}) {
+  // lines: [{points: [[label, value], ...], color, dashed}]
+  const all = lines.flatMap(l => l.points.map(p => p[1])).filter(v => v != null);
+  if (!all.length) return `<div class="empty">Not enough data for a chart yet.</div>`;
+  const lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
+  const n = Math.max(...lines.map(l => l.points.length)) - 1 || 1;
+  const pts = l => l.points.map((p, i) => p[1] == null ? null : `${(i / n * 1000).toFixed(1)},${(196 - (p[1] - lo) / span * 192).toFixed(1)}`).filter(Boolean).join(" ");
+  let shade = "";
+  if (shadeFrom) {
+    const ref = lines[0].points, i = ref.findIndex(p => p[0] >= shadeFrom);
+    if (i >= 0) shade = `<rect x="${i / n * 1000}" y="0" width="${1000 - i / n * 1000}" height="200" fill="var(--soft)"/><text x="${i / n * 1000 + 8}" y="16" fill="var(--muted)" font-size="12">exam</text>`;
+  }
+  return `<svg viewBox="0 0 1000 200" preserveAspectRatio="none" style="width:100%;height:${height}px">${shade}
+    <g stroke="var(--line)"><line x1="0" y1="1" x2="1000" y2="1"/><line x1="0" y1="67" x2="1000" y2="67"/><line x1="0" y1="133" x2="1000" y2="133"/><line x1="0" y1="199" x2="1000" y2="199"/></g>
+    ${lines.map(l => `<polyline fill="none" stroke="${l.color}" stroke-width="${l.dashed ? 2 : 3}" ${l.dashed ? 'stroke-dasharray="6 6"' : ""} vector-effect="non-scaling-stroke" points="${pts(l)}"/>`).join("")}</svg>`;
+}
+
+function md(text) {
+  const lines = esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>").split("\n");
+  let out = "", list = false;
+  for (const line of lines) {
+    const item = line.match(/^\s*[-*] (.*)/);
+    if (item) { if (!list) { out += "<ul>"; list = true; } out += `<li>${item[1]}</li>`; continue; }
+    if (list) { out += "</ul>"; list = false; }
+    if (line.trim()) out += `<p>${line}</p>`;
+  }
+  return out + (list ? "</ul>" : "");
+}
+
+function metric(key) { return catalog?.metrics?.[key] || {label: key, explain: ""}; }
+const statusPill = s => `<span class="pill ${esc(s[1])}" title="${esc(s[2] || "")}">${esc(s[0])}</span>`;
+function examPill(r) {
+  if (r.exam) return r.exam.passed ? `<span class="pill g">Passed exam</span>` : `<span class="pill r">Failed exam</span>`;
+  return r.status === "archived" ? `<span class="pill m">Archived</span>` : `<span class="pill ac">Not examined</span>`;
+}
+
+// Home
+
+async function renderHome() {
+  const body = $("#home-body");
+  const h = await api(`/home?period=${state.period}`);
+  const hour = new Date().getHours();
+  $("#greet").textContent = `Good ${hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"}, Marco`;
+  const bots = h.bots.map(b => `<div class="list-row"><div class="f"><div class="name">${esc(b.name)}</div><div class="desc">${esc(b.desc)}</div></div>${statusPill(b.status)}
+      <div class="ret"><b class="${tone(b.open_pl)}">${b.positions ? money(b.open_pl) : "-"}</b><div>${b.positions ? `${b.positions} open` : "nothing open"}</div></div></div>`).join("");
+  const trades = h.trades.length ? h.trades.map(t => `<div class="trade"><span class="tag ${t.side === "BUY" ? "g" : "r"}">${t.side}</span>
+      <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(t.what)}</div><div class="m" style="font-size:12px">${esc(t.bot)} · ${new Date(t.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</div></div>
+      <b>${t.amount ? money(t.amount) : ""}</b></div>`).join("") : `<div class="empty">No trades yet.</div>`;
+  const claude = h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
+      <p>${esc(h.claude)}</p><a href="#lab" class="btn primary" style="display:inline-block;text-decoration:none">Open Lab</a></div>` : "";
+  if (h.empty) {
+    body.innerHTML = `<div class="card"><h3>No account history yet</h3><div class="empty">Once the bots have run during market hours, your account value and the S&amp;P comparison appear here.</div></div>
+      <div class="row"><div class="card" style="flex:1"><h3 style="margin-bottom:8px">Your bots</h3>${bots}</div><div class="col side">${claude}</div></div>`;
+    return;
+  }
+  const diff = h.spy_value != null ? h.value - h.spy_value : null;
+  const ahead = diff != null && diff >= 0;
+  const curve = h.curve;
+  body.innerHTML = `<div class="card col" style="gap:20px;padding:28px">
+      <div class="row" style="gap:48px;align-items:flex-start;flex-wrap:wrap">
+        <div><div class="label">Your portfolio</div><div class="big">${money(h.value)}</div><b class="${tone(h.change)}">${pct(h.change)} since ${new Date(h.since).toLocaleDateString([], {month: "short", day: "numeric"})}</b></div>
+        <div><div class="label">S&amp;P 500 (same money) ${info("What your starting money would be worth if you had simply bought SPY at the start of this period.")}</div><div class="big">${money(h.spy_value)}</div><b class="m">${pct(h.spy_change)}</b></div>
+        ${diff == null ? "" : `<div class="verdict" style="${ahead ? "" : "background:var(--red-bg);color:var(--red)"}"><b>${ahead ? "You're ahead" : "You're behind"}</b>${ahead ? "Beating" : "Trailing"} the S&amp;P by ${money(Math.abs(diff))} (${pctPlain(Math.abs(diff) / h.start, 1)})</div>`}
+      </div>
+      ${chart([{points: curve.map(c => [c[0], c[2]]), color: "var(--slate)", dashed: true}, {points: curve.map(c => [c[0], c[1]]), color: "var(--accent)"}])}
+      <div class="legend"><span style="--c:var(--accent)">Your bots</span><span style="--c:var(--slate)">S&amp;P 500</span></div>
+    </div>
+    <div class="stats">
+      <div class="card stat"><div class="label">Today</div><div class="v ${tone(h.today_pl)}">${money(h.today_pl)}</div><div class="h">Profit or loss since yesterday's close</div></div>
+      <div class="card stat"><div class="label">Trades today</div><div class="v">${h.trades_today}</div><div class="h">Across all bots</div></div>
+      <div class="card stat"><div class="label">Open positions</div><div class="v">${h.open_positions}</div><div class="h">Holdings right now</div></div>
+      <div class="card stat"><div class="label">Risk used ${info("How much of today's loss limit (in Settings) has been used up. At 100% the bots stop buying for the day.")}</div><div class="v">${pctPlain(h.risk_used)}</div><div class="h">Of your daily loss limit</div></div>
+    </div>
+    <div class="row">
+      <div class="card" style="flex:1;min-width:0"><div style="display:flex;align-items:center;margin-bottom:8px"><h3 style="flex:1">Your bots</h3><a href="#strategies" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">See all</a></div>${bots}</div>
+      <div class="col side"><div class="card"><h3 style="margin-bottom:8px">${h.trades_are_today ? "Today's trades" : "Latest trades"}</h3>${trades}</div>${claude}</div>
+    </div>`;
+}
+
+// Strategies
+
+async function loadStrategies() { state.strategies = await api("/strategies"); return state.strategies; }
+
+async function renderStrategies() {
+  if (!catalog) catalog = await api("/catalog");
+  const s = await loadStrategies();
+  if (!state.sel) state.sel = s.daytrade[0] ? {kind: "day", id: s.daytrade[0].id} : {kind: "bot", key: "intraday"};
+  drawStrategies();
+}
+
+function drawStrategies() {
+  const s = state.strategies, f = state.sfilter;
+  const counts = {All: s.bots.length + s.daytrade.length, "Live bots": s.bots.length, "Day trading": s.daytrade.length};
+  $("#sfilters").innerHTML = Object.entries(counts).map(([c, n]) => `<button class="chip ${c === f ? "on" : ""}" data-f="${c}">${c} ${n}</button>`).join("");
+  const isSel = (kind, id) => state.sel && state.sel.kind === kind && (state.sel.id === id || state.sel.key === id);
+  const botCards = f === "Day trading" ? "" : s.bots.map(b => `<div class="card scard ${isSel("bot", b.key) ? "sel" : ""}" data-bot="${b.key}">
+      <div style="display:flex;align-items:center;gap:8px"><span class="name" style="font-size:16px;font-weight:700">${esc(b.name)}</span>${info(b.what)}<span class="grow"></span><span class="pill m">Live bot</span>${statusPill(b.status)}</div>
+      <div class="desc" style="margin:0">${esc(b.desc)}</div>
+      <div class="metrics"><div><div class="k">Open profit ${info("Profit or loss on what this bot holds right now, not yet sold.")}</div><div class="v ${tone(b.open_pl)}">${b.positions ? money(b.open_pl) : "-"}</div></div>
+        <div><div class="k">Positions</div><div class="v">${b.positions}</div></div><div><div class="k">Share of account ${info("Most of the account this bot may use.")}</div><div class="v">${pctPlain(b.allocation)}</div></div></div></div>`).join("");
+  const dayCards = f === "Live bots" ? "" : s.daytrade.map(r => {
+    const a = (r.last_result || {}).all || {};
+    return `<div class="card scard ${isSel("day", r.id) ? "sel" : ""}" data-day="${r.id}">
+      <div style="display:flex;align-items:center;gap:8px"><span class="name" style="font-size:16px;font-weight:700">${esc(r.name)}</span>${info(r.explain)}<span class="grow"></span><span class="pill ac">Day trading</span>${examPill(r)}</div>
+      <div class="desc" style="margin:0">${esc(r.describe)}. Markets: ${esc(r.markets.join(", "))}.</div>
+      <div class="metrics">${[["growth", pct(a.growth), tone(a.growth)], ["sharpe", num(a.sharpe), ""], ["win_rate", pctPlain(a.win_rate), ""], ["worst_drop", pct(a.worst_drop), "r"]]
+        .map(([k, v, c]) => `<div><div class="k">${esc(metric(k).label)} ${info(metric(k).explain)}</div><div class="v ${c}">${a.growth == null ? "-" : v}</div></div>`).join("")}
+        <span class="grow"></span><span class="m" style="font-size:12px">${a.growth == null ? "Not tested yet" : `Backtest from ${esc((r.last_result.period || [""])[0])}`}</span></div></div>`;
+  }).join("");
+  $("#slist").innerHTML = botCards + dayCards || `<div class="empty">Nothing here yet.</div>`;
+  drawPanel();
+}
+
+function drawPanel() {
+  const s = state.strategies, sel = state.sel;
+  $("#sresults").innerHTML = "";
+  if (sel.kind === "bot") {
+    const b = s.bots.find(x => x.key === sel.key);
+    $("#spanel").innerHTML = `<div><h3 style="font-size:18px">${esc(b.name)}</h3><div class="m" style="font-size:13px;margin-top:4px">A live paper-trading bot.</div></div>
+      <div class="what"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">What it does</div>${esc(b.what)}</div>
+      ${b.settings.map(([l, v, h]) => `<div class="field"><label>${esc(l)} ${info(h)}<span class="val">${esc(v)}</span></label></div>`).join("")}
+      <div class="hint">Status: ${esc(b.status[2])}</div>
+      <div class="hint">These bots' rules live in the code, so ask in the project chat to change them. Risk limits and the on/off switch are in <a href="#preferences" class="ac">Settings</a>.</div>`;
+    return;
+  }
+  api(`/strategies/${sel.id}`).then(drawDayPanel).catch(e => { $("#spanel").innerHTML = `<div class="err">${esc(e.message)}</div>`; });
+}
+
+function specForm(spec) {
+  const e = catalog.entries[spec.entry];
+  const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? "selected" : ""}>${esc(typeof v === "string" ? v : v.title)}</option>`).join("");
+  const params = Object.entries(e.settings).map(([k, st]) => {
+    const v = spec.params[k] ?? st.default;
+    return `<div class="field"><label>${esc(st.label)} ${info(st.explain)}<span class="val" data-val="${k}">${v}</span></label>
+      <input type="range" name="param:${k}" min="${st.low}" max="${st.high}" step="${st.step}" value="${v}"></div>`;
+  }).join("");
+  const times = []; for (let h = 9; h <= 15; h++) for (let m = 0; m < 60; m += 5) if (h > 9 || m >= 35) times.push(`${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+  const topt = cur => times.map(t => `<option ${t === cur ? "selected" : ""}>${t}</option>`).join("");
+  const markets = Object.entries(catalog.markets).map(([g, list]) => `<div class="group-label">${esc(g)}</div><div class="mchips">${list.map(m =>
+    `<button type="button" class="chip ${spec.markets.includes(m) ? "on" : ""}" data-market="${m}">${m}</button>`).join("")}</div>`).join("");
+  return `<form id="specform" class="col" style="gap:16px">
+    <div class="field"><label>Name</label><input type="text" name="name" value="${esc(spec.name)}"></div>
+    <div class="field"><label>Entry rule ${info(e.explain)}</label><select name="entry">${opt(catalog.entries, spec.entry)}</select><div class="hint">${esc(e.summary)}</div></div>
+    ${params}
+    <div class="field"><label>Direction ${info("Shorting means selling borrowed shares to profit when the price falls.")}</label><select name="direction">${opt(catalog.directions, spec.direction)}</select></div>
+    <div class="two">
+      <div class="field"><label>Stop (%) ${info(`Sell if the price moves this far against you. Leave empty to use the rule's own stop${e.natural_stop ? ` (${e.natural_stop})` : " (1%)"}.`)}</label><input type="number" name="stop_pct" min="0.1" max="5" step="0.1" value="${spec.stop_pct ?? ""}" placeholder="rule's own"></div>
+      <div class="field"><label>Trailing stop (%) ${info("Moves the stop up behind the best price reached, locking in gains. Empty means off.")}</label><input type="number" name="trail_pct" min="0.1" max="5" step="0.1" value="${spec.trail_pct ?? ""}" placeholder="off"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Target ${info("Where to take profit.")}</label><select name="target">${opt(catalog.targets, spec.target)}</select></div>
+      <div class="field"><label>Target size ${info("For a multiple of the risk: 2 means aim to win twice what you risk. For a fixed %: the % gain to sell at.")}</label><input type="number" name="target_value" min="0.2" max="10" step="0.1" value="${spec.target_value}"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Earliest entry ${info("No new trades before this time (New York). Gap rules need 09:35.")}</label><select name="earliest_entry">${topt(spec.earliest_entry)}</select></div>
+      <div class="field"><label>Latest entry</label><select name="latest_entry">${topt(spec.latest_entry)}</select></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Sell everything at ${info("Anything still open is sold at this time, so nothing is held overnight.")}</label><select name="exit_time">${topt(spec.exit_time)}</select></div>
+      <div class="field"><label>Trades per day ${info("Most trades per market per day.")}</label><input type="number" name="max_trades_per_day" min="1" max="3" step="1" value="${spec.max_trades_per_day}"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Min gap (%) ${info("Only trade days that open at least this far from yesterday's close. Empty means off.")}</label><input type="number" name="min_gap_pct" min="0" max="5" step="0.1" value="${spec.min_gap_pct ?? ""}" placeholder="off"></div>
+      <div class="field"><label>Trend filter (days) ${info("Only buy when yesterday closed above this many days' average, and only short below it. Empty means off.")}</label><input type="number" name="trend_days" min="5" max="200" step="5" value="${spec.trend_days ?? ""}" placeholder="off"></div>
+    </div>
+    <div class="field"><label>Markets ${info("Up to 10. Testing across many markets shows whether an idea is real or luck.")}</label>${markets}</div>
+    <div class="two">
+      <div class="field"><label>Test from ${info("Alpaca's 5-minute history starts in 2016. Longer periods take longer to download the first time.")}</label><input type="date" name="start" min="2016-01-01" value="${spec.start}"></div>
+      <div class="field"><label>Cost per side (%) ${info("Commission plus slippage each way. 0.03% is realistic for big ETFs; use more for single stocks.")}</label><input type="number" name="cost_pct" min="0" max="0.5" step="0.01" value="${spec.cost_pct}"></div>
+    </div>
+  </form>`;
+}
+
+function readForm(base) {
+  const f = $("#specform"), v = n => f.elements[n].value, opt = n => v(n) === "" ? null : Number(v(n));
+  const params = {};
+  [...f.querySelectorAll("[name^='param:']")].forEach(i => params[i.name.slice(6)] = Number(i.value));
+  return {...base, name: v("name"), entry: v("entry"), params, direction: v("direction"), stop_pct: opt("stop_pct"), trail_pct: opt("trail_pct"),
+          target: v("target"), target_value: Number(v("target_value")), earliest_entry: v("earliest_entry"), latest_entry: v("latest_entry"),
+          exit_time: v("exit_time"), max_trades_per_day: Number(v("max_trades_per_day")), min_gap_pct: opt("min_gap_pct"),
+          trend_days: opt("trend_days"), markets: [...f.querySelectorAll("[data-market].on")].map(b => b.dataset.market),
+          start: v("start"), cost_pct: Number(v("cost_pct"))};
+}
+
+function drawDayPanel(r) {
+  const e = catalog.entries[r.spec.entry];
+  const author = {claude: "Claude", starter: "Starter idea", you: "You"}[r.author] || "You";
+  $("#spanel").innerHTML = `<div><h3 style="font-size:18px">${esc(r.name)}</h3><div class="m" style="font-size:13px;margin-top:4px">By ${author} · version ${r.versions.length}. Test changes before you save them.</div></div>
+    <div class="what"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">What it does</div>${esc(e.explain)}</div>
+    ${r.reasoning ? `<div class="what"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">Why it should work</div>${esc(r.reasoning)}</div>` : ""}
+    <div id="form-wrap">${specForm(r.spec)}</div>
+    <div class="field"><label>What did you change? (optional)</label><input type="text" id="note"></div>
+    <div id="panel-msg"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" style="flex:1" id="test">Test on past data</button><button class="btn primary" style="flex:1" id="save">Save</button></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" style="flex:1" id="ask-claude">Ask Claude about it</button>
+      <button class="btn ${r.status === "archived" ? "" : "danger"}" id="archive">${r.status === "archived" ? "Bring back" : "Archive"}</button></div>`;
+  const panel = $("#spanel");
+  panel.oninput = ev => {
+    if (ev.target.type === "range") panel.querySelector(`[data-val="${ev.target.name.slice(6)}"]`).textContent = ev.target.value;
+  };
+  panel.onchange = ev => {
+    if (ev.target.name === "entry") { const spec = readForm(r.spec); spec.entry = ev.target.value; spec.params = {}; $("#form-wrap").innerHTML = specForm(spec); }
+  };
+  panel.onclick = async ev => {
+    const m = ev.target.closest("[data-market]");
+    if (m) { m.classList.toggle("on"); return; }
+    const id = ev.target.id;
+    const msg = (html) => $("#panel-msg").innerHTML = html;
+    try {
+      if (id === "test") { msg(""); runBacktest(r.id, readForm(r.spec), "Test of your unsaved changes"); }
+      if (id === "save") {
+        const saved = await api(`/strategies/${r.id}`, {method: "PUT", body: {spec: readForm(r.spec), reasoning: r.reasoning, note: $("#note").value}});
+        toast(`Saved version ${saved.versions.length}`); await loadStrategies(); drawStrategies(); runBacktest(r.id, null, "Saved version");
+      }
+      if (id === "ask-claude") { state.labKey = `strategy:${r.id}`; location.hash = "#lab"; }
+      if (id === "archive") {
+        await api(`/strategies/${r.id}/status`, {method: "POST", body: {status: r.status === "archived" ? "active" : "archived"}});
+        toast(r.status === "archived" ? "Brought back" : "Archived"); await loadStrategies(); drawStrategies();
+      }
+    } catch (err) { msg(`<div class="err">${esc(err.message)}</div>`); }
+  };
+  drawVersions(r);
+  if (r.last_result && r.last_result.all) runBacktest(r.id, null, "Saved version", true);
+  else $("#sresults").innerHTML = `<div class="card"><h3>Results</h3><div class="empty">Not tested yet. Press <b>Test on past data</b> to run the first backtest.</div></div>${versionsHtml(r)}`;
+}
+
+function versionsHtml(r) {
+  return `<div class="card" id="versions"><h3 style="margin-bottom:8px">Versions</h3>${r.versions.slice().reverse().map((v, i) => {
+    const n = r.versions.length - i, who = {claude: "Claude", starter: "Starter", you: "You"}[v.by] || "You";
+    return `<div class="version"><div class="f"><b>Version ${n}</b> · ${who} · ${new Date(v.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}<div class="desc">${esc(v.note || "")}</div></div>
+      ${n === r.versions.length ? `<span class="pill ac">Current</span>` : `<button class="btn" data-restore="${n}">Restore</button>`}</div>`;
+  }).join("")}</div>`;
+}
+
+function drawVersions(r) {
+  document.addEventListener("click", async function onRestore(ev) {
+    const b = ev.target.closest("[data-restore]");
+    if (!b || !$("#versions")) return;
+    document.removeEventListener("click", onRestore);
+    await api(`/strategies/${r.id}/restore`, {method: "POST", body: {version: Number(b.dataset.restore)}});
+    toast(`Restored version ${b.dataset.restore}`); await loadStrategies(); drawStrategies();
+  });
+}
+
+async function runBacktest(id, spec, label, quiet) {
+  const box = $("#sresults");
+  box.innerHTML = `<div class="card"><h3>${esc(label)}</h3><div class="progress" style="margin:12px 0 0"><div class="bar"><i></i></div><div id="bt-events">Starting the backtest...</div></div></div>`;
+  try {
+    const {job} = await api(`/strategies/${id}/backtest`, {method: "POST", body: spec ? {spec} : {}});
+    const res = await waitJob(job, e => { const el = $("#bt-events"); if (el) el.textContent = e.text; });
+    const r = await api(`/strategies/${id}`);
+    if (state.sel?.id !== id) return;
+    box.innerHTML = resultsHtml(res, label) + versionsHtml(r);
+    if (!spec && !quiet) { await loadStrategies(); }
+  } catch (err) { box.innerHTML = `<div class="card"><div class="err">${esc(err.message)}</div></div>`; }
+}
+
+function resultsHtml(r, label) {
+  const a = r.all, b = r.all_buy_hold;
+  const tile = (k, v, c = "", extra = "") => `<div class="card stat"><div class="label">${esc(metric(k).label)} ${info(metric(k).explain)}</div><div class="v ${c}">${v}</div><div class="h">${extra}</div></div>`;
+  const rows = [["Practice", r.practice], ["Exam (unseen)", r.exam], ["Buy & hold, practice", r.practice_buy_hold], ["Buy & hold, exam", r.exam_buy_hold]];
+  const cols = ["growth", "sharpe", "worst_drop", "trades", "win_rate", "profit_factor", "avg_trade"];
+  const fmt = (k, v) => v == null ? "-" : ({growth: pct, worst_drop: pct, avg_trade: x => pct(x, 3), win_rate: pctPlain, trades: x => x, sharpe: num, profit_factor: num}[k] || num)(v);
+  const markets = Object.entries(r.by_market).map(([m, x]) => `<tr><td>${m}</td><td>${x.trades}</td><td>${pctPlain(x.win_rate)}</td><td>${pct(x.avg_trade, 3)}</td><td class="${tone(x.total)}">${pct(x.total)}</td></tr>`).join("");
+  return `<div class="card results">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h3 style="flex:1">${esc(label)}: ${esc(r.period[0])} to ${esc(r.period[1])}</h3>
+      ${r.passed ? `<span class="pill g">Passes the exam rules</span>` : `<span class="pill r" title="${esc(r.verdict)}">Doesn't pass the exam rules</span>`}</div>
+    <div class="stats">${tile("growth", pct(a.growth), tone(a.growth), `Buy &amp; hold ${pct(b.growth)}`)}${tile("sharpe", num(a.sharpe), "", `Buy &amp; hold ${num(b.sharpe)}`)}
+      ${tile("win_rate", pctPlain(a.win_rate), "", `${a.trades} trades`)}${tile("profit_factor", num(a.profit_factor))}
+      ${tile("avg_win", pct(a.avg_win, 2), "g")}${tile("avg_loss", pct(a.avg_loss, 2), "r")}${tile("trades_per_year", num(a.trades_per_year, 0))}${tile("worst_drop", pct(a.worst_drop), "r", `Buy &amp; hold ${pct(b.worst_drop)}`)}</div>
+    ${chart([{points: r.bench_curve, color: "var(--slate)", dashed: true}, {points: r.curve, color: "var(--accent)"}], {height: 220, shadeFrom: r.exam_starts})}
+    <div class="legend"><span style="--c:var(--accent)">This strategy ($10,000 start)</span><span style="--c:var(--slate)">Buy &amp; hold the same markets</span><span>Shaded: exam period ${info(catalog.score_explain)}</span></div>
+    <table class="tbl"><tr><th></th>${cols.map(k => `<th>${esc(metric(k).label)}</th>`).join("")}</tr>${rows.map(([n, s]) => `<tr><td>${n}</td>${cols.map(k => `<td>${fmt(k, (s || {})[k])}</td>`).join("")}</tr>`).join("")}</table>
+    <div class="hint">${esc(cap(r.verdict))}. Practice score ${r.score} (${esc(r.score_breakdown)}).</div>
+    <div class="sgrid">
+      <div><h3 style="margin-bottom:8px">By market ${info("A rule that only works on one market is often luck.")}</h3><table class="tbl"><tr><th>Market</th><th>Trades</th><th>Win rate</th><th>Avg trade</th><th>Total</th></tr>${markets}</table></div>
+      <div><h3 style="margin-bottom:8px">Latest trades</h3><div class="scroll"><table class="tbl"><tr><th>Date</th><th>Market</th><th>Side</th><th>In</th><th>Exit</th><th>Result</th></tr>
+        ${r.trades.slice(0, 100).map(t => `<tr><td>${t.date}</td><td>${t.symbol}</td><td>${t.side}</td><td>${t.entry_time}</td><td>${esc(t.exit_reason)}</td><td class="${tone(t.return)}">${pct(t.return, 2)}</td></tr>`).join("")}</table></div></div>
+    </div></div>`;
+}
+
+$("#sfilters").onclick = e => { const f = e.target.closest("[data-f]"); if (f) { state.sfilter = f.dataset.f; drawStrategies(); } };
+$("#slist").onclick = e => {
+  const d = e.target.closest("[data-day]"), b = e.target.closest("[data-bot]");
+  if (d) state.sel = {kind: "day", id: Number(d.dataset.day)};
+  else if (b) state.sel = {kind: "bot", key: b.dataset.bot};
+  else return;
+  drawStrategies();
+};
+$("#new-strategy").onclick = async () => {
+  if (!catalog) catalog = await api("/catalog");
+  const {id} = await api("/strategies", {method: "POST", body: {spec: catalog.defaults, reasoning: ""}});
+  state.sel = {kind: "day", id}; state.sfilter = "All"; location.hash = "#strategies"; await renderStrategies(); toast("New strategy added. Change its settings, then test it.");
+};
+
+// Lab
+
+async function renderLab() {
+  if (!state.strategies) await loadStrategies();
+  $("#lab-topic").innerHTML = `<option value="coach">General chat</option>` + state.strategies.daytrade.map(r => `<option value="strategy:${r.id}">About: ${esc(r.name)}</option>`).join("");
+  $("#lab-topic").value = state.labKey;
+  const quick = state.labKey === "coach"
+    ? ["Suggest a strategy that could beat the S&P", "Which of my strategies looks most promising?", "Buy QQQ when it drops 1% in the first half hour, sell at noon"]
+    : ["Explain these results simply", "Refine it for me: test changes, save the best and take the exam", "Test it on more markets"];
+  $("#suggest").innerHTML = quick.map(q => `<button class="chip" type="button">${esc(q)}</button>`).join("");
+  const lab = await api(`/lab?key=${encodeURIComponent(state.labKey)}`);
+  drawChat(lab.items);
+  drawLabSide(lab);
+}
+
+function cardHtml(i) {
+  const s = i.stats || {};
+  const statRow = (s.sharpe !== undefined) ? `<table><tr><th></th><th>Strategy</th><th>Buy &amp; hold</th></tr>
+      <tr><td>Sharpe ${info(metric("sharpe").explain)}</td><td class="${s.sharpe > (s.buy_hold_sharpe ?? 0) ? "new" : ""}">${num(s.sharpe)}</td><td>${num(s.buy_hold_sharpe)}</td></tr>
+      ${s.growth !== undefined ? `<tr><td>Growth per year</td><td>${pct(s.growth)}</td><td></td></tr><tr><td>Win rate</td><td>${pctPlain(s.win_rate)}</td><td></td></tr>` : ""}
+      <tr><td>Trades</td><td>${s.trades ?? "-"}</td><td></td></tr>${s.score !== undefined ? `<tr><td>Practice score</td><td>${s.score}</td><td></td></tr>` : ""}</table>` : "";
+  const pill = {backtest: `<span class="pill ac">Practice test</span>`, saved: `<span class="pill g">Saved</span>`, declined: `<span class="pill r">Declined</span>`,
+                exam: i.passed ? `<span class="pill g">Passed</span>` : `<span class="pill r">Failed</span>`, lesson: `<span class="pill a">Lesson</span>`, error: `<span class="pill r">Error</span>`}[i.kind] || "";
+  const carrots = i.carrots ? `<div class="carrot" style="padding:8px 12px"><span>🥕</span><b>${i.carrots > 0 ? "+" : ""}${i.carrots} carrot points</b></div>` : "";
+  const actions = i.kind === "saved" && i.strategy_id ? `<div style="display:flex;gap:8px"><button class="btn primary" data-open="${i.strategy_id}" style="flex:1">Open strategy</button><button class="btn danger" data-archive="${i.strategy_id}">Archive</button></div>` : "";
+  return `<div class="event"><div class="top"><b>${esc(i.title)}</b>${pill}</div>${i.detail ? `<div class="m">${esc(i.detail)}</div>` : ""}${i.suggestion ? `<div class="m">Your idea: ${esc(i.suggestion)}</div>` : ""}${statRow}${carrots}${actions}</div>`;
+}
+
+function drawChat(items) {
+  $("#chatlog").innerHTML = items.length ? items.map(i => i.role === "me" ? `<div class="msg me"><div class="bubble">${esc(i.text)}</div></div>`
+    : i.role === "claude" ? `<div class="msg"><div class="av">C</div><div class="bubble">${md(i.text)}</div></div>` : cardHtml(i)).join("")
+    : `<div class="empty">Describe a strategy idea in your own words and Claude will build it, test it over a period it picks, and either accept it (it gets its own card in Strategies) or decline it and say why. You can also ask it to explain or improve any strategy.</div>`;
+  $("#chatlog").lastElementChild?.scrollIntoView({block: "end"});
+}
+
+function drawLabSide(lab) {
+  const st = lab.strategies.map(r => `<div class="exp"><span>${esc(r.name)}</span>${r.exam_version === r.version ? (r.passed ? `<span class="pill g">Passed</span>` : `<span class="pill r">Failed</span>`) : `<span class="pill ac">Not examined</span>`}</div>`).join("");
+  $("#lab-side").innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center"><h3 style="flex:1">Carrots ${info(catalog?.score_explain || "")}</h3></div>
+      <div class="carrot"><span style="font-size:22px">🥕</span><div><b style="font-size:15px">${lab.carrots.total} points</b><div style="font-size:12px;font-weight:500">${lab.carrots.this_week >= 0 ? "+" : ""}${lab.carrots.this_week} this week</div></div></div>
+      <div>${st || `<div class="empty">No strategies yet.</div>`}</div>
+      ${lab.carrots.recent.length ? `<div>${lab.carrots.recent.slice(0, 5).map(p => `<div class="desc">${p.points > 0 ? "+" : ""}${p.points}: ${esc(p.reason)}</div>`).join("")}</div>` : ""}
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px"><b style="font-size:15px">Rules Claude must follow</b>
+      <div class="rule"><span class="g">✓</span>Tunes on the first 70% of the test period only</div>
+      <div class="rule"><span class="g">✓</span>Graded once per version on the last 30%, which it never saw</div>
+      <div class="rule"><span class="g">✓</span>Pass rules are in the code: Sharpe 0.5 or more, profit factor 1.1 or more, holds up against practice</div>
+      <div class="rule"><span class="g">✓</span>Costs are charged on every trade, and nothing is held overnight</div>
+      <div class="rule"><span class="g">✓</span>Backtests only: nothing here places real or paper trades</div></div>
+    ${lab.lessons.length ? `<div class="card" style="display:flex;flex-direction:column;gap:8px"><b style="font-size:15px">Lessons Claude wrote down</b>${lab.lessons.map(l => `<div class="desc">• ${esc(l)}</div>`).join("")}</div>` : ""}`;
+}
+
+async function send(text) {
+  if (!text.trim() || state.busy) return;
+  state.busy = true; $("#send").disabled = true; $("#ask").value = "";
+  const log = $("#chatlog");
+  if (log.querySelector(".empty")) log.innerHTML = "";
+  log.insertAdjacentHTML("beforeend", `<div class="msg me"><div class="bubble">${esc(text)}</div></div><div class="progress" id="working"><div class="bar"><i></i></div><div>Claude is working on it...</div></div>`);
+  $("#working").scrollIntoView({block: "end"});
+  try {
+    const sid = state.labKey.startsWith("strategy:") ? Number(state.labKey.split(":")[1]) : null;
+    const {job} = await api("/lab/messages", {method: "POST", body: {text, key: state.labKey, strategy_id: sid}});
+    await waitJob(job, e => { $("#working")?.insertAdjacentHTML("beforeend", `<div>${esc(e.text)}</div>`); $("#working")?.scrollIntoView({block: "end"}); });
+    state.strategies = null;
+  } catch (err) { $("#working")?.insertAdjacentHTML("beforeend", `<div class="err">${esc(err.message)}</div>`); }
+  state.busy = false; $("#send").disabled = false;
+  await renderLab();
+}
+
+$("#composer").onsubmit = e => { e.preventDefault(); send($("#ask").value); };
+$("#suggest").onclick = e => { if (e.target.classList.contains("chip")) send(e.target.textContent); };
+$("#lab-topic").onchange = e => { state.labKey = e.target.value; renderLab(); };
+$("#lab-new").onclick = async () => { await api(`/lab/reset?key=${encodeURIComponent(state.labKey)}`, {method: "POST"}); renderLab(); };
+$("#chatlog").onclick = async e => {
+  const o = e.target.closest("[data-open]"), a = e.target.closest("[data-archive]");
+  if (o) { state.sel = {kind: "day", id: Number(o.dataset.open)}; location.hash = "#strategies"; }
+  if (a) { await api(`/strategies/${a.dataset.archive}/status`, {method: "POST", body: {status: "archived"}}); toast("Archived. Find it under Strategies if you change your mind."); state.strategies = null; }
+};
+
+// Activity
+
+async function renderActivity() {
+  const a = await api(`/activity?days=${state.adays}`);
+  const f = [["All", "All"], ["Trades", "trade"], ["Research", "research"], ["Changes", "change"], ["Alerts", "alert"]];
+  $("#afilters").innerHTML = f.map(([l, k]) => `<button class="chip ${k === state.afilter ? "on" : ""}" data-f="${k}">${l}</button>`).join("");
+  let day = "";
+  const items = a.items.filter(i => state.afilter === "All" || i.kind === state.afilter);
+  $("#alist").innerHTML = items.length ? items.map(i => {
+    const d = new Date(i.ts), label = d.toDateString() === new Date().toDateString() ? "Today" : d.toLocaleDateString([], {weekday: "long", month: "short", day: "numeric"});
+    const h = label !== day ? `<div class="day">${label}</div>` : ""; day = label;
+    return h + `<div class="act"><span class="time">${d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</span><span class="ico ${i.tone}"><span class="${i.tone}">${esc(i.icon)}</span></span>
+      <div style="flex:1;min-width:0"><div class="name" style="font-size:14px">${esc(i.title)}</div><div class="desc" style="margin-top:2px">${esc(i.detail || "")}</div></div><span class="amt">${i.amount ? money(i.amount) : ""}</span></div>`;
+  }).join("") : `<div class="empty">Nothing in this period.</div>`;
+  const s = a.summary, alerts = a.items.filter(i => i.kind === "alert").slice(0, 3);
+  $("#aside").innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:14px"><h3>${{1: "Today", 7: "This week", 30: "This month"}[state.adays]}</h3>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div><div class="label">Trades</div><div style="font-size:24px;font-weight:700">${s.trades}</div></div>
+        <div><div class="label">Blocked by risk rules</div><div style="font-size:24px;font-weight:700">${s.blocked}</div></div>
+        <div><div class="label">Carrot points</div><div style="font-size:24px;font-weight:700" class="${tone(s.carrots)}">${s.carrots > 0 ? "+" : ""}${s.carrots}</div></div>
+        <div><div class="label">Failed runs</div><div style="font-size:24px;font-weight:700" class="${s.failed_runs ? "r" : ""}">${s.failed_runs}</div></div>
+      </div></div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px"><h3>Needs you</h3>${alerts.length ? alerts.map(i =>
+      `<div class="toggle-row"><span class="ico ${i.tone}">!</span><div class="f"><b>${esc(i.title)}</b><div class="desc" style="margin-top:2px">${esc((i.detail || "").slice(0, 160))}</div></div></div>`).join("") : `<div class="empty">Nothing right now.</div>`}</div>`;
+}
+$("#afilters").onclick = e => { const c = e.target.closest("[data-f]"); if (c) { state.afilter = c.dataset.f; renderActivity(); } };
+$("#aperiod").onclick = e => { const b = e.target.closest("[data-d]"); if (!b) return; state.adays = Number(b.dataset.d); $$("#aperiod button").forEach(x => x.classList.toggle("on", x === b)); renderActivity(); };
+
+// Settings
+
+let settingsData = null;
+async function renderSettings() {
+  const s = settingsData = await api("/settings");
+  const pctKeys = ["daily_loss_limit", "max_drawdown", "max_position_pct", "risk_per_trade"];
+  const tips = {daily_loss_limit: "Stop all new buys for the day after losing this much.", max_drawdown: "Stop new buys if the account falls this far from its high.",
+                max_position_pct: "Largest share of the account in a single position.", risk_per_trade: "Most a bot may lose on one trade, as a share of its money."};
+  const risk = pctKeys.map(k => { const l = s.limits[k], v = s.values[k];
+    return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${(v * 100).toFixed(2).replace(/\.?0+$/, "")}%</span></label>
+      <input type="range" name="${k}" min="${l.low}" max="${l.high}" step="0.0005" value="${v}"><div class="hint">${esc(tips[k])}</div></div>`; }).join("");
+  const conn = Object.entries({alpaca: "Alpaca", supabase: "Supabase", claude: "Claude"}).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
+      <span class="pill ${s.connections[k].ok ? "g" : "r"}">${s.connections[k].ok ? "Connected" : "Not connected"}</span></div>`).join("");
+  const beat = s.worker.heartbeat ? new Date(s.worker.heartbeat) : null, alive = beat && Date.now() - beat < 5 * 60e3;
+  $("#mode").innerHTML = s.paper ? "<b>Paper trading</b>Practice money only. No real trades." : "<b>Real money</b>The bots trade a live account.";
+  $("#settings-body").innerHTML = `<div class="col">
+      <div class="card set"><h3>Appearance</h3><div class="field"><label>Theme</label><div class="seg" style="width:max-content"><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button><button data-theme-set="system">Match my device</button></div></div></div>
+      <div class="card set"><h3>Risk limits</h3><div class="m" style="font-size:13px;margin-top:-4px">Hard stops written into the code. Claude cannot change these; only you can, here.</div><div id="risk">${risk}</div></div></div>
+    <div class="col">
+      <div class="card set"><h3>Trading</h3>
+        <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new buys at once. Open positions keep their stops and the bots can still sell.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>
+        <div class="toggle-row"><div class="f"><b>${s.paper ? "Paper account" : "Live account"}</b><div class="desc" style="margin-top:2px">Switching to real money is done on Railway on purpose (ALPACA_PAPER), so it can't happen by accident.</div></div><span class="pill ${s.paper ? "a" : "r"}">${s.paper ? "Paper" : "Real money"}</span></div>
+        <div class="toggle-row"><div class="f"><b>Always-on worker</b><div class="desc" style="margin-top:2px">${alive ? `Running. Last check-in ${beat.toLocaleTimeString()}.` : beat ? `Last seen ${beat.toLocaleString()}.` : "Not seen yet. It starts with the Railway service."}</div></div><span class="pill ${alive ? "g" : "a"}">${alive ? "Running" : "Not running"}</span></div>
+      </div>
+      <div class="card set"><h3>Connections</h3>${conn}</div>
+      ${s.history.length ? `<div class="card set"><h3>Recent changes</h3>${s.history.slice().reverse().map(h => `<div class="desc">${new Date(h.ts).toLocaleString()}: ${esc(h.changes.join("; "))}</div>`).join("")}</div>` : ""}
+    </div>`;
+  applyTheme(pref);
+}
+$("#settings-body").addEventListener("input", e => {
+  if (e.target.type === "range") $(`[data-val="${e.target.name}"]`).textContent = `${(e.target.value * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+});
+$("#settings-body").addEventListener("click", e => { if (e.target.id === "trading") e.target.classList.toggle("on"); });
+$("#save-settings").onclick = async () => {
+  const body = {}, on = $("#trading").classList.contains("on");
+  if (on !== settingsData.values.trading_enabled) body.trading_enabled = on;
+  $$("#risk input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
+    if (Math.abs(v - settingsData.values[i.name]) > 1e-9) body[i.name] = v; });
+  if (!Object.keys(body).length) return toast("Nothing changed.");
+  try { await api("/settings", {method: "PUT", body}); toast("Saved. The bots use these from their next check."); renderSettings(); }
+  catch (err) { toast(err.message); }
+};
+
+// Theme
+
+let pref = "light";
+function applyTheme(p) {
+  pref = p; const dark = p === "dark" || (p === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $$("[data-theme-set]").forEach(b => b.classList.toggle("on", b.dataset.themeSet === p || (p === "system" && b.closest(".theme") && b.dataset.themeSet === (dark ? "dark" : "light"))));
+  try { localStorage.setItem("mackie-theme", p); } catch (e) {}
+}
+document.addEventListener("click", e => { const b = e.target.closest("[data-theme-set]"); if (b) applyTheme(b.dataset.themeSet); });
+try { applyTheme(localStorage.getItem("mackie-theme") || "light"); } catch (e) { applyTheme("light"); }
+
+// Routing
+
+$("#period").onclick = e => { const b = e.target.closest("[data-p]"); if (!b) return; state.period = b.dataset.p; $$("#period button").forEach(x => x.classList.toggle("on", x === b)); renderHome().catch(showError("#home-body")); };
+const showError = sel => err => { if (!/log in/i.test(err.message)) $(sel).innerHTML = `<div class="err">${esc(err.message)}</div>`; };
+const views = {home: [renderHome, "#home-body"], strategies: [renderStrategies, "#slist"], lab: [renderLab, "#chatlog"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
+function route() {
+  const v = (location.hash || "#home").slice(1), ok = views[v] ? v : "home";
+  $$(".view").forEach(s => s.classList.toggle("on", s.id === "v-" + ok));
+  $$("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === ok));
+  window.scrollTo(0, 0);
+  const load = async () => { if (!catalog) catalog = await api("/catalog"); await views[ok][0](); };
+  load().catch(showError(views[ok][1]));
+}
+addEventListener("hashchange", route);
+route();
