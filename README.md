@@ -44,7 +44,7 @@ The app in `web/` (Home, Strategies, Lab, Activity, Settings) talks to an API th
 1. **Railway:** New Project > Deploy from GitHub repo > Mackie_Bot. It reads `railway.json` and starts `uvicorn mackie.web.api:app`, which runs the API and the always-on bot worker in one service.
 2. In the service's Variables tab, add `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `ANTHROPIC_API_KEY` and `DASHBOARD_PASSWORD` (the app's login). Optional: `RUN_WORKER` = `false` runs the API without the bots.
 3. Settings > Networking > Generate Domain. Check `https://<that domain>/api/health` shows `{"ok":true,...}`.
-4. Put that domain into [`web/vercel.json`](web/vercel.json) in place of `YOUR-RAILWAY-URL.up.railway.app` and commit it.
+4. Put that domain into [`web/vercel.json`](web/vercel.json) in place of `mackiebot-production.up.railway.app` and commit it.
 5. **Vercel:** Add New > Project > import Mackie_Bot, set **Root Directory** to `web`, framework "Other", no build command. Deploy and log in with `DASHBOARD_PASSWORD`.
 6. Run `sql/schema.sql` in Supabase again (it adds the newer tables and skips what exists).
 

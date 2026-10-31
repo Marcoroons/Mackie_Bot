@@ -1,5 +1,5 @@
 {
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "https://YOUR-RAILWAY-URL.up.railway.app/api/$1" }
+    { "source": "/api/(.*)", "destination": "https://mackiebot-production.up.railway.app/api/$1" }
   ]
 }
