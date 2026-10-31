@@ -160,6 +160,13 @@ create table if not exists daytrade_lessons (
   lesson text
 );
 
+-- Precomputed dashboard results (`python -m mackie precompute`, run nightly by the worker)
+create table if not exists results (
+  name text primary key,
+  computed_at timestamptz not null default now(),
+  payload jsonb
+);
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);
@@ -174,6 +181,7 @@ alter table news_scores enable row level security;
 alter table news_history enable row level security;
 alter table research_rounds enable row level security;
 alter table research_trials enable row level security;
+alter table results enable row level security;
 alter table equity_snapshots enable row level security;
 alter table position_snapshots enable row level security;
 alter table bot_state enable row level security;

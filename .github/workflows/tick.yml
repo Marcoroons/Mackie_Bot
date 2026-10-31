@@ -46,4 +46,4 @@ jobs:
           args=""
           if [ -n "$ONLY" ]; then args="$args --only $ONLY"; fi
           if [ "$FORCE_WEEKLY" = "true" ]; then args="$args --force-weekly"; fi
-          python -m mackie tick $args
+          python -m mackie tick $args --skip-if-worker
