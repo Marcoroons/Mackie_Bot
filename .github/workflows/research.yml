@@ -37,4 +37,4 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           PER_ROUND: ${{ inputs.per_round || '8' }}
-        run: python -m mackie research --per-round "$PER_ROUND"
+        run: python -m mackie research --per-round "$PER_ROUND" --skip-if-worker

@@ -37,6 +37,21 @@ Alpaca's free plan covers price data and news, so no separate news or price API 
 
 To pause all trading without changing code, add a repository variable `TRADING_ENABLED` = `false` (Settings > Secrets and variables > Actions > Variables).
 
+## Running on Railway (recommended)
+
+Railway keeps one process running all the time, so the bots can trade every minute instead of every 10, and the dashboards can read results computed ahead of time instead of crunching numbers while you wait.
+
+1. In Railway: New Project > Deploy from GitHub repo > Mackie_Bot. It reads `railway.json` and starts `python -m mackie worker`.
+2. In the service's Variables tab, add `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `ANTHROPIC_API_KEY`. Add `TRADING_ENABLED` = `false` to keep new buys paused; change it to `true` when you're ready.
+3. Run `sql/schema.sql` in Supabase again (it adds the `results` table).
+
+What the worker does:
+- **Market open:** runs the three bots every 60 seconds (`TICK_SECONDS` changes this).
+- **Market closed:** records an account snapshot every 30 minutes.
+- **Every night after 06:00 UTC** (`RESEARCH_HOUR_UTC`): one Claude research round, then saves fresh backtest results for the dashboards.
+
+While the worker is running, GitHub's scheduled runs see its heartbeat and skip themselves, so nothing trades twice. If the worker stops, GitHub takes over again within 10 minutes.
+
 ## Dashboard pages
 
 The menu on the left has three groups: paper trading, day trading and research.
