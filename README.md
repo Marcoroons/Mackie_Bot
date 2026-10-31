@@ -37,13 +37,20 @@ Alpaca's free plan covers price data and news, so no separate news or price API 
 
 To pause all trading without changing code, add a repository variable `TRADING_ENABLED` = `false` (Settings > Secrets and variables > Actions > Variables).
 
-## Running on Railway (recommended)
+## The web app (Railway + Vercel)
 
-Railway keeps one process running all the time, so the bots can trade every minute instead of every 10, and the dashboards can read results computed ahead of time instead of crunching numbers while you wait.
+The app in `web/` (Home, Strategies, Lab, Activity, Settings) talks to an API that runs on Railway next to the bots. Vercel only serves the pages.
 
-1. In Railway: New Project > Deploy from GitHub repo > Mackie_Bot. It reads `railway.json` and starts `python -m mackie worker`.
-2. In the service's Variables tab, add `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `ANTHROPIC_API_KEY`. Add `TRADING_ENABLED` = `false` to keep new buys paused; change it to `true` when you're ready.
-3. Run `sql/schema.sql` in Supabase again (it adds the `results` table).
+1. **Railway:** New Project > Deploy from GitHub repo > Mackie_Bot. It reads `railway.json` and starts `uvicorn mackie.web.api:app`, which runs the API and the always-on bot worker in one service.
+2. In the service's Variables tab, add `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `ANTHROPIC_API_KEY` and `DASHBOARD_PASSWORD` (the app's login). Optional: `RUN_WORKER` = `false` runs the API without the bots.
+3. Settings > Networking > Generate Domain. Check `https://<that domain>/api/health` shows `{"ok":true,...}`.
+4. Put that domain into [`web/vercel.json`](web/vercel.json) in place of `YOUR-RAILWAY-URL.up.railway.app` and commit it.
+5. **Vercel:** Add New > Project > import Mackie_Bot, set **Root Directory** to `web`, framework "Other", no build command. Deploy and log in with `DASHBOARD_PASSWORD`.
+6. Run `sql/schema.sql` in Supabase again (it adds the newer tables and skips what exists).
+
+Vercel forwards `/api/...` to Railway, so the browser only ever talks to one address. The Settings page's trading switch and risk limits are saved in Supabase and win over the `TRADING_ENABLED` variable; real money stays a Railway variable (`ALPACA_PAPER`) on purpose.
+
+To try it locally: `uvicorn mackie.web.api:app --port 8000`, then serve `web/` and point it at that port (or open it through any static server with an `/api` proxy).
 
 What the worker does:
 - **Market open:** runs the three bots every 60 seconds (`TICK_SECONDS` changes this).
@@ -86,6 +93,8 @@ mackie/            the bots: config, Alpaca broker, Supabase store, risk limits,
                    the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines, and research/ (Claude's
                    strategy research loop)
 mackie/daytrade/   day trading studio: strategy pieces, backtester, strategy book and Claude coach
+mackie/web/        the API the web app uses (FastAPI on Railway)
+web/               the web app itself (plain HTML, CSS and JS on Vercel)
 dashboard/         Streamlit app: Overview.py builds the menu, views/ holds the pages
 sql/schema.sql     Supabase tables
 .github/workflows  tick.yml (runs the bots), research.yml (nightly Claude research), backfill-news.yml (scores past

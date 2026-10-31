@@ -8,3 +8,5 @@ python-dotenv>=1.2
 streamlit>=1.66
 plotly>=7.1
 yfinance>=1.7
+fastapi>=0.115
+uvicorn>=0.32

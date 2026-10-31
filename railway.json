@@ -1,7 +1,8 @@
 {
   "$schema": "https://railway.com/railway.schema.json",
   "deploy": {
-    "startCommand": "python -m mackie worker",
+    "startCommand": "uvicorn mackie.web.api:app --host 0.0.0.0 --port $PORT",
+    "healthcheckPath": "/api/health",
     "restartPolicyType": "ALWAYS"
   }
 }

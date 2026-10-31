@@ -19,6 +19,16 @@ def _float(name, default):
     return float(_env(name, default))
 
 
+# Settings the website may change, with the range it accepts: (label, low, high)
+EDITABLE = {
+    "trading_enabled": ("Bots are trading", None, None),
+    "risk_per_trade": ("Risk per trade", 0.0025, 0.03),
+    "max_position_pct": ("Most in one position", 0.05, 0.5),
+    "daily_loss_limit": ("Daily loss limit", 0.005, 0.05),
+    "max_drawdown": ("Biggest allowed drop", 0.05, 0.3),
+}
+
+
 @dataclass
 class Settings:
     # Keys
@@ -72,6 +82,17 @@ class Settings:
         if symbol in self.news_symbols:
             return "news"
         return "other"
+
+    def with_overrides(self, store):
+        """These settings with any changes made on the website's Settings page (saved in bot_state "settings")."""
+        from dataclasses import replace
+
+        try:
+            saved = store.get_state("settings") or {}
+        except Exception:  # storage down: keep the environment's settings
+            return self
+        changes = {k: type(getattr(self, k))(saved[k]) for k in EDITABLE if saved.get(k) is not None}
+        return replace(self, **changes) if changes else self
 
     def check(self):
         if not (self.alpaca_key and self.alpaca_secret):
