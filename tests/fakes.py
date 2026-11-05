@@ -64,6 +64,20 @@ class FakeBroker:
         return {"alpaca_order_id": str(len(self.orders)), "symbol": symbol, "side": "buy", "qty": qty, "notional": None,
                 "status": "accepted", "client_order_id": client_order_id}
 
+    def bracket_order(self, symbol, side, qty, stop_price, target_price, client_order_id=None):
+        self.orders.append(("bracket", symbol, side, qty, round(stop_price, 2), round(target_price, 2)))
+        self._fill(symbol, qty if side == "buy" else -qty)
+        if side == "sell":
+            self.pos[symbol]["market_value"] = -qty * 100.0
+        return {"alpaca_order_id": str(len(self.orders)), "symbol": symbol, "side": side, "qty": qty, "notional": None,
+                "status": "accepted", "client_order_id": client_order_id}
+
+    def asset(self, symbol):
+        return {"tradable": True, "shortable": symbol != "GME", "easy_to_borrow": symbol != "GME", "name": symbol}
+
+    def movers(self, top=10):
+        return {"gainers": [{"symbol": "NVDA", "price": 100.0, "change_pct": 4.2}], "losers": [], "most_active": []}
+
     def close_position(self, symbol):
         self.orders.append(("close", symbol))
         qty = self.pos.pop(symbol)["qty"]

@@ -20,8 +20,15 @@ def _float(name, default):
 
 
 # Settings the website may change, with the range it accepts: (label, low, high)
+TRADER_MODES = {"claude": "Claude trades the whole account", "share": "Claude 60%, code bots 40%",
+                "code": "Only the code bots trade"}
+CLAUDE_SHARE = {"claude": 1.0, "share": 0.6, "code": 0.0}
 EDITABLE = {
     "trading_enabled": ("Bots are trading", None, None),
+    "trader_mode": ("Who trades", None, None),
+    "agent_daily_spend": ("Claude spend per day ($)", 0.5, 50),
+    "max_exposure": ("Most invested at once", 0.25, 2.0),
+    "max_trades_per_day": ("Claude trades per day", 1, 40),
     "risk_per_trade": ("Risk per trade", 0.0025, 0.03),
     "max_position_pct": ("Most in one position", 0.05, 0.5),
     "daily_loss_limit": ("Daily loss limit", 0.005, 0.05),
@@ -54,6 +61,17 @@ class Settings:
     max_position_pct: float = field(default_factory=lambda: _float("MAX_POSITION_PCT", 0.20))
     daily_loss_limit: float = field(default_factory=lambda: _float("DAILY_LOSS_LIMIT", 0.02))
     max_drawdown: float = field(default_factory=lambda: _float("MAX_DRAWDOWN", 0.15))
+
+    # Claude as the trader (mackie/agent): who trades, how often it checks, and the safety net it can't change
+    trader_mode: str = field(default_factory=lambda: _env("TRADER_MODE", "claude"))
+    agent_every_minutes: int = field(default_factory=lambda: int(_env("AGENT_EVERY_MINUTES", 20)))
+    agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
+    max_exposure: float = field(default_factory=lambda: _float("MAX_EXPOSURE", 1.0))  # total positions / equity
+    max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
+
+    @property
+    def claude_share(self):
+        return CLAUDE_SHARE.get(self.trader_mode, 0.0) if self.anthropic_key else 0.0
 
     # Universes. Each bot trades its own symbols so they never fight over a position.
     intraday_symbols: tuple = ("QQQ", "IWM", "DIA")

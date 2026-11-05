@@ -167,6 +167,29 @@ create table if not exists results (
   payload jsonb
 );
 
+-- Claude as the trader (mackie/agent): one row per run, and its plans, notes and lessons
+create table if not exists agent_runs (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  kind text,                        -- open | check | review
+  status text,                      -- running | ok | error | refused
+  summary text,
+  actions jsonb,
+  cost numeric,
+  tokens_in integer,
+  tokens_out integer,
+  tool_calls integer
+);
+
+create table if not exists agent_journal (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  kind text,                        -- plan | note | lesson
+  text text
+);
+
+alter table orders add column if not exists details jsonb;
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);
@@ -189,3 +212,5 @@ alter table daytrade_strategies enable row level security;
 alter table daytrade_chats enable row level security;
 alter table daytrade_prizes enable row level security;
 alter table daytrade_lessons enable row level security;
+alter table agent_runs enable row level security;
+alter table agent_journal enable row level security;

@@ -103,3 +103,23 @@ def test_settings_change_what_the_bots_use(setup):
     a = client.get("/api/activity?days=7").json()
     titles = [i["title"] for i in a["items"]]
     assert "You changed settings" in titles and "Bought 12 QQQ" in titles and a["summary"]["blocked"] == 1
+
+
+def test_claude_page_and_who_trades(setup):
+    client, store, _ = setup
+    store.insert("agent_journal", {"ts": now(), "kind": "plan", "text": "Stay patient."})
+    store.insert("agent_journal", {"ts": now(), "kind": "lesson", "text": "Wait for the first 30 minutes."})
+    store.insert("agent_runs", {"ts": now(), "kind": "check", "status": "ok", "summary": "Bought NVDA on strength.",
+                                "cost": 0.12, "actions": [{"tool": "place_trade", "input": {"symbol": "NVDA"},
+                                                           "result": {"done": True}}]})
+    c = client.get("/api/claude").json()
+    assert c["mode"] == "claude" and c["share"] == 1.0 and c["plan"]["text"] == "Stay patient."
+    assert c["spend"]["today"] == 0.12 and c["lessons"][0]["text"].startswith("Wait")
+    assert client.get("/api/home").json()["trader"]["last"]["summary"] == "Bought NVDA on strength."
+    titles = [i["title"] for i in client.get("/api/activity").json()["items"]]
+    assert "Claude checked the market" in titles
+    assert client.put("/api/settings", json={"trader_mode": "robot"}).status_code == 422
+    s = client.put("/api/settings", json={"trader_mode": "share", "max_trades_per_day": 5, "agent_daily_spend": 2}).json()
+    assert s["values"]["trader_mode"] == "share" and s["values"]["max_trades_per_day"] == 5
+    assert "Who trades: Claude trades the whole account to Claude 60%, code bots 40%" in s["history"][-1]["changes"]
+    assert Settings(anthropic_key="a").with_overrides(store).claude_share == 0.6

@@ -204,8 +204,17 @@ BOTS = ("intraday", "weekly", "news")
 
 def tick(settings, broker, store, scorer=None, only=None, force_weekly=False):
     settings = settings.with_overrides(store)  # the website's Settings page can turn trading off or tighten limits
+    share = settings.claude_share  # the part of the account Claude trades (mackie/agent); the code bots get the rest
+    if share >= 1:
+        only = []
+    elif share > 0:
+        from dataclasses import replace
+
+        settings = replace(settings, alloc_intraday=settings.alloc_intraday * (1 - share),
+                           alloc_weekly=settings.alloc_weekly * (1 - share), alloc_news=settings.alloc_news * (1 - share))
     started = now()
-    run = store.insert("bot_runs", {"started_at": started, "status": "running", "bots": list(only or BOTS)})
+    bots = list(BOTS if only is None else only)
+    run = store.insert("bot_runs", {"started_at": started, "status": "running", "bots": bots})
     run_id = run["id"] if run else None
     errors, notes = [], []
     try:
@@ -215,7 +224,7 @@ def tick(settings, broker, store, scorer=None, only=None, force_weekly=False):
         if risk.halted:
             notes.append(f"new buys halted: {risk.halt_reason}")
         if broker.clock()["is_open"]:
-            for name in only or BOTS:
+            for name in bots:
                 try:
                     ctx.refresh_positions()
                     if name == "intraday":

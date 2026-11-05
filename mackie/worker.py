@@ -4,6 +4,8 @@
 
 - While the market is open: runs the bots every TICK_SECONDS (default 60).
 - While it's closed: records an account snapshot every 30 minutes.
+- Claude, when it's the trader (TRADER_MODE, or Settings > Who trades): a plan at the first check of the day, a
+  check every AGENT_EVERY_MINUTES while the market is open, and a review after the close (mackie/agent/trader.py).
 - Once a night (after RESEARCH_HOUR_UTC, default 6): one Claude research round, then precomputes the dashboards.
 - Every loop writes a heartbeat, so GitHub's scheduled runs stand down while the worker is alive.
 """
@@ -55,6 +57,18 @@ def step(settings, broker, store, scorer, state, clock=None):
         tick(settings, broker, store, scorer)  # market closed: records a snapshot only
         state["last_snapshot"] = t
         ran.append("snapshot")
+    live = settings.with_overrides(store)
+    if live.claude_share > 0:
+        try:
+            from .agent.trader import run_due
+
+            result = run_due(live, broker, store)
+            if result.get("kind") or result.get("closed"):
+                print(f"{t:%H:%M:%S} claude: {result.get('kind')} {result.get('status', '')} "
+                      f"closed={result.get('closed')} {str(result.get('summary', ''))[:200]}")
+                ran.append(f"claude:{result.get('kind')}")
+        except Exception:
+            print(f"claude run failed\n{traceback.format_exc(limit=5)}")
     hour = int(os.environ.get("RESEARCH_HOUR_UTC", "6"))
     today = t.date().isoformat()
     if t.hour >= hour and state.get("last_nightly") != today:

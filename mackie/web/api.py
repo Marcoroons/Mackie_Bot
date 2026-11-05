@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ..config import EDITABLE, Settings
+from ..config import EDITABLE, TRADER_MODES, Settings
 from ..daytrade import engine
 from ..daytrade.book import StrategyBook
 from ..daytrade.coach import Coach, _summary
@@ -26,7 +26,7 @@ from ..daytrade.data import MarketData
 from ..daytrade.spec import (DIRECTIONS, ENTRIES, MARKETS, METRICS, SCORE_EXPLAIN, TARGETS, DayStrategy)
 from ..store import make_store, now
 from .jobs import Jobs
-from .views import activity, bots_overview, chat_items, home
+from .views import activity, bots_overview, chat_items, claude_page, home
 
 ET = ZoneInfo("America/New_York")
 TOKEN_DAYS = 30
@@ -141,7 +141,12 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
     @app.get("/api/home", dependencies=guard)
     def get_home(period: str = "1M"):
         live = settings.with_overrides(store)
-        return home(store, live, book, period)
+        h = home(store, live, book, period)
+        runs = [r for r in store.recent("agent_runs", limit=10) if r.get("status") == "ok" and r.get("summary")]
+        h["trader"] = {"mode": live.trader_mode, "share": live.claude_share,
+                       "last": runs[0] and {"ts": str(runs[0]["ts"]), "kind": runs[0]["kind"], "summary": runs[0]["summary"]}
+                       if runs else None}
+        return h
 
     @app.get("/api/activity", dependencies=guard)
     def get_activity(days: int = 1):
@@ -283,12 +288,31 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
 
     # Settings
 
+    # Claude as the trader
+
+    @app.get("/api/claude", dependencies=guard)
+    def get_claude():
+        return claude_page(store, settings.with_overrides(store), broker)
+
+    @app.post("/api/claude/check", dependencies=guard)
+    def claude_check():
+        live = settings.with_overrides(store)
+        if not live.anthropic_key or broker is None:
+            raise HTTPException(400, "Claude needs ANTHROPIC_API_KEY and the Alpaca keys on Railway.")
+        from ..agent.trader import ClaudeTrader
+
+        def work(event):
+            event("thinking", "Claude is looking at the account and the market...")
+            return ClaudeTrader(live, broker, store, coach_client).run("check")
+
+        return {"job": jobs.start(work, "Claude check")}
+
     @app.get("/api/settings", dependencies=guard)
     def get_settings():
         live = settings.with_overrides(store)
         state = store.get_state("worker")
         beat = state.get("heartbeat")
-        return {"values": {k: getattr(live, k) for k in EDITABLE},
+        return {"values": {k: getattr(live, k) for k in EDITABLE}, "modes": TRADER_MODES,
                 "limits": {k: {"label": v[0], "low": v[1], "high": v[2]} for k, v in EDITABLE.items()},
                 "paper": settings.alpaca_paper, "allocations": {"intraday": live.alloc_intraday,
                                                                 "weekly": live.alloc_weekly, "news": live.alloc_news},
@@ -296,7 +320,15 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                 "history": (store.get_state("settings") or {}).get("history", [])[-10:]}
 
     def _show(k, v):
-        return ("on" if v else "off") if k == "trading_enabled" else f"{v * 100:g}%"
+        if k == "trading_enabled":
+            return "on" if v else "off"
+        if k == "trader_mode":
+            return TRADER_MODES.get(v, v)
+        if k == "agent_daily_spend":
+            return f"${v:g}"
+        if k == "max_trades_per_day":
+            return f"{v:g}"
+        return f"{v * 100:g}%"
 
     @app.put("/api/settings", dependencies=guard)
     def put_settings(values: dict):
@@ -308,10 +340,15 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             label, low, high = EDITABLE[k]
             if k == "trading_enabled":
                 v = bool(v)
+            elif k == "trader_mode":
+                if v not in TRADER_MODES:
+                    raise HTTPException(422, f"Who trades must be one of {', '.join(TRADER_MODES)}.")
             else:
                 v = float(v)
                 if not low <= v <= high:
                     raise HTTPException(422, f"{label} must be between {low:g} and {high:g}.")
+                if k == "max_trades_per_day":
+                    v = int(v)
             old = saved.get(k, getattr(settings, k))
             if old != v:
                 changed.append(f"{label}: {_show(k, old)} to {_show(k, v)}")
