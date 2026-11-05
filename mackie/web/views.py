@@ -9,7 +9,7 @@ from ..store import now
 
 ET = ZoneInfo("America/New_York")
 PERIODS = {"1W": 7, "1M": 30, "1Y": 365, "All": None}
-BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader"}
+BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader", "claude": "Claude"}
 
 
 def _t(v):
@@ -39,6 +39,9 @@ def bots_overview(store, s):
 
     if not s.trading_enabled:
         status = ["Paused", "a", "Trading is turned off in Settings, so no new buys."]
+    elif s.claude_share >= 1:
+        status = ["Standing by", "m", "Claude trades the whole account (Settings > Who trades). This bot can still be "
+                  "backtested."]
     elif last and last.get("status") == "error":
         status = ["Error", "r", (last.get("message") or "")[:300]]
     elif alive or (last and now() - _t(last["started_at"]) < timedelta(days=1)):
@@ -86,8 +89,9 @@ def bots_overview(store, s):
 def _order_row(o, s):
     side = (o.get("side") or "").lower()
     qty, notional = _num(o.get("qty")), _num(o.get("notional"))
-    what = f"{qty:g} {o['symbol']}" if qty else f"${notional:,.0f} of {o['symbol']}" if notional else o["symbol"]
-    return {"side": "BUY" if "buy" in side else "SELL", "what": what, "bot": BOT_NAMES.get(o.get("bot"), o.get("bot")),
+    what = f"{abs(qty):g} {o['symbol']}" if qty else f"${notional:,.0f} of {o['symbol']}" if notional else o["symbol"]
+    label = {"sell_short": "SHORT", "close": "CLOSE"}.get(side, "BUY" if "buy" in side else "SELL")
+    return {"side": label, "what": what, "bot": BOT_NAMES.get(o.get("bot"), o.get("bot")),
             "ts": str(o.get("submitted_at")), "status": o.get("status"), "reason": o.get("reason"),
             "amount": notional}
 
@@ -140,15 +144,24 @@ def activity(store, book, s, days=1):
                           "title": f"Blocked a {row['side'].lower()} of {o['symbol']}",
                           "detail": f"{row['bot']}: {o.get('reason') or 'risk limit'}"})
         else:
+            verb = {"BUY": "Bought", "SHORT": "Shorted", "CLOSE": "Closed"}.get(row["side"], "Sold")
             items.append({"ts": row["ts"], "kind": "trade", "icon": "↑" if row["side"] == "BUY" else "↓",
                           "tone": "g" if row["side"] == "BUY" else "r",
-                          "title": f"{'Bought' if row['side'] == 'BUY' else 'Sold'} {row['what']}",
+                          "title": f"{verb} {row['what']}",
                           "detail": f"{row['bot']}: {o.get('reason') or ''}".strip(": "),
                           "amount": row["amount"]})
     for r in store.recent("bot_runs", "started_at", since=since, limit=500):
         if r.get("status") == "error":
             items.append({"ts": str(r["started_at"]), "kind": "alert", "icon": "!", "tone": "r",
                           "title": "A bot run failed", "detail": (r.get("message") or "")[:300]})
+    for r in store.recent("agent_runs", "ts", since=since, limit=300):
+        if r.get("status") in ("ok", "refused", "error") and (r.get("kind") != "check" or r.get("actions")
+                                                              or r.get("status") != "ok"):
+            title = {"open": "Claude planned the day", "review": "Claude reviewed the day"}.get(
+                r.get("kind"), "Claude checked the market")
+            items.append({"ts": str(r["ts"]), "kind": "research", "icon": "✦", "tone": "r" if r["status"] == "error" else "ac",
+                          "title": title if r["status"] == "ok" else f"{title} (problem)",
+                          "detail": (r.get("summary") or "")[:400]})
     for r in store.recent("research_rounds", "ts", since=since, limit=50):
         items.append({"ts": str(r["ts"]), "kind": "research", "icon": "✦", "tone": "ac",
                       "title": "Claude finished a research round", "detail": (r.get("notes") or "")[:300]})
@@ -174,6 +187,47 @@ def activity(store, book, s, days=1):
     return {"items": items[:300], "summary": {"trades": len(trades), "blocked": sum(i["title"].startswith("Blocked") for i in items),
                                               "carrots": sum(int(p["points"]) for p in prizes),
                                               "failed_runs": sum(i["title"] == "A bot run failed" for i in items)}}
+
+
+def claude_page(store, s, broker=None):
+    """Everything the Claude page shows: its plan, decisions with reasons, lessons, positions and what it costs."""
+    from ..agent.trader import et_day_start, spent_today
+
+    day = et_day_start()
+    journal = store.recent("agent_journal", limit=300)
+    plans = [j for j in journal if j.get("kind") == "plan"]
+    runs = store.recent("agent_runs", limit=60)
+    month = day.replace(day=1)
+    trades = [dict(_order_row(o, s), details=o.get("details")) for o in store.recent("orders", "submitted_at", limit=300)
+              if o.get("bot") == "claude"][:40]
+    state = store.get_state("claude")
+    mine = state.get("positions", {})
+    positions = []
+    if broker is not None:
+        try:
+            for sym, p in broker.positions().items():
+                m = mine.get(sym, {})
+                positions.append({"symbol": sym, "qty": p["qty"], "side": "short" if p["qty"] < 0 else "long",
+                                  "price": p["current_price"], "entry": p["avg_entry_price"], "pl": p["unrealized_pl"],
+                                  "value": p["market_value"], "hold": m.get("hold"), "stop": m.get("stop"),
+                                  "target": m.get("target"), "reason": m.get("reason"), "opened": m.get("opened")})
+        except Exception as e:  # Alpaca down: the page still shows the journal
+            positions = [{"error": str(e)[:200]}]
+    last = runs[0] if runs else None
+    return {
+        "mode": s.trader_mode, "share": s.claude_share, "configured": bool(s.anthropic_key),
+        "every_minutes": s.agent_every_minutes, "model": s.claude_model,
+        "plan": plans[0] if plans and _t(plans[0]["ts"]) >= day else None,
+        "last_plan": plans[0] if plans else None,
+        "notes": [j for j in journal if j.get("kind") == "note"][:20],
+        "lessons": [j for j in journal if j.get("kind") == "lesson"][:30],
+        "runs": [{k: r.get(k) for k in ("id", "ts", "kind", "status", "summary", "actions", "cost", "tool_calls")}
+                 for r in runs],
+        "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status")},
+        "trades": trades, "positions": positions,
+        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend,
+                  "month": round(sum(float(r.get("cost") or 0) for r in store.recent("agent_runs", since=month, limit=5000)), 2)},
+    }
 
 
 def chat_items(messages, names):

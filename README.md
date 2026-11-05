@@ -59,6 +59,18 @@ What the worker does:
 
 While the worker is running, GitHub's scheduled runs see its heartbeat and skip themselves, so nothing trades twice. If the worker stops, GitHub takes over again within 10 minutes.
 
+## Claude as the trader
+
+By default Claude makes the trading decisions (Settings > Who trades: Claude, Share, or Code bots). It runs inside the Railway worker, so nothing else needs connecting:
+
+- **First check of each trading day:** Claude reads its lessons, the account and the news, writes the day's plan, and acts on it.
+- **Every 20 minutes while the market is open** (`AGENT_EVERY_MINUTES`): it looks again and trades only with a reason. It can look up prices and today's chart, read news, see the day's biggest movers, go long or short, and close positions. Every trade has a stop and a target placed at Alpaca, so it's protected between checks. Day trades are sold by the code at 15:50 ET.
+- **After the close:** it reviews the day and saves lessons it reads the next morning.
+
+Claude sizes each trade itself, inside a safety net in `mackie/risk.py` (`AgentGuard`) that it can't change: a cap per position, a cap on the loss per trade at the stop, a cap on total invested (100% by default; up to 200% uses margin), a daily trade limit, the daily loss and drawdown stops, no stocks under $5, and shorts only when easy to borrow. A daily spend cap (`AGENT_DAILY_SPEND`, $5 by default) stops Claude calling the API once it has cost that much today. All of these are on the Settings page. The Claude page shows its plan, every decision with its reasons, open positions, lessons and the cost.
+
+After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs` and `agent_journal` tables and a `details` column on `orders`.
+
 ## Dashboard pages
 
 The menu on the left has three groups: paper trading, day trading and research.
@@ -93,6 +105,7 @@ mackie/            the bots: config, Alpaca broker, Supabase store, risk limits,
                    the daily (backtest.py) and intraday (intraday_backtest.py) backtest engines, and research/ (Claude's
                    strategy research loop)
 mackie/daytrade/   day trading studio: strategy pieces, backtester, strategy book and Claude coach
+mackie/agent/      Claude as the trader: its tools, schedule and journal (trader.py)
 mackie/web/        the API the web app uses (FastAPI on Railway)
 web/               the web app itself (plain HTML, CSS and JS on Vercel)
 dashboard/         Streamlit app: Overview.py builds the menu, views/ holds the pages

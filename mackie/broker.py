@@ -22,6 +22,7 @@ class AlpacaBroker:
         self.trading = TradingClient(key, secret, paper=settings.alpaca_paper)
         self.data = StockHistoricalDataClient(key, secret)
         self.news = NewsClient(key, secret)
+        self._keys = (key, secret)
 
     # Account
     def account(self):
@@ -121,6 +122,43 @@ class AlpacaBroker:
             )
         )
         return _order_dict(order)
+
+    def bracket_order(self, symbol, side, qty, stop_price, target_price, client_order_id=None):
+        """Claude's orders: buy (long) or sell short, with a stop and target that stay at Alpaca until they fill or
+        Claude closes the trade (good till cancelled, so they protect overnight positions too)."""
+        order = self.trading.submit_order(
+            MarketOrderRequest(
+                symbol=symbol,
+                qty=qty,
+                side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
+                time_in_force=TimeInForce.GTC,
+                order_class=OrderClass.BRACKET,
+                stop_loss=StopLossRequest(stop_price=round(stop_price, 2)),
+                take_profit=TakeProfitRequest(limit_price=round(target_price, 2)),
+                client_order_id=client_order_id,
+            )
+        )
+        return _order_dict(order)
+
+    def asset(self, symbol):
+        try:
+            a = self.trading.get_asset(symbol)
+        except Exception:
+            return None
+        return {"tradable": bool(a.tradable), "shortable": bool(a.shortable), "easy_to_borrow": bool(a.easy_to_borrow),
+                "name": a.name}
+
+    def movers(self, top=10):
+        """Today's biggest gainers and losers and the most traded stocks (Alpaca's screener)."""
+        from alpaca.data.historical.screener import ScreenerClient
+        from alpaca.data.requests import MarketMoversRequest, MostActivesRequest
+
+        client = ScreenerClient(*self._keys)
+        movers = client.get_market_movers(MarketMoversRequest(top=top))
+        active = client.get_most_actives(MostActivesRequest(top=top))
+        row = lambda m: {"symbol": m.symbol, "price": float(m.price), "change_pct": round(float(m.percent_change), 2)}  # noqa: E731
+        return {"gainers": [row(m) for m in movers.gainers], "losers": [row(m) for m in movers.losers],
+                "most_active": [{"symbol": m.symbol, "volume": int(m.volume)} for m in active.most_actives]}
 
     def close_position(self, symbol):
         """Cancel the symbol's open orders (e.g. bracket legs), then sell the whole position."""

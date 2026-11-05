@@ -53,3 +53,79 @@ class RiskManager:
         if quote_price and abs(quote_price - last_price) / last_price > 0.02:
             return False, "price moved more than 2% from the signal price"
         return True, "ok"
+
+
+class AgentGuard:
+    """The safety net around Claude's trades. Claude picks what to trade, how much and where the stop goes; this
+    code decides whether that is allowed, and Claude can't change it. Closing a position is always allowed."""
+
+    MIN_PRICE = 5.0
+    STOP_RANGE = (0.005, 0.10)
+
+    def __init__(self, settings, account, positions, peak_equity=None, trades_today=0, off_limits=()):
+        self.s = settings
+        self.account = account
+        self.positions = positions
+        self.trades_today = trades_today
+        self.off_limits = set(off_limits)  # symbols the code bots own (share mode)
+        self.risk = RiskManager(settings, account, peak_equity)
+
+    @property
+    def budget(self):
+        return self.account["equity"] * self.s.claude_share
+
+    @property
+    def invested(self):
+        return sum(abs(p["market_value"]) for p in self.positions.values())
+
+    def limits(self):
+        """What Claude is told about the net, so it can plan inside it."""
+        eq = self.account["equity"]
+        return {
+            "your_budget": round(self.budget, 2),
+            "max_in_one_position": round(eq * self.s.max_position_pct, 2),
+            "max_loss_per_trade_at_stop": round(self.budget * self.s.risk_per_trade, 2),
+            "max_total_invested": round(eq * self.s.max_exposure, 2),
+            "invested_now": round(self.invested, 2),
+            "trades_left_today": max(0, self.s.max_trades_per_day - self.trades_today),
+            "stop_pct_allowed": [self.STOP_RANGE[0] * 100, self.STOP_RANGE[1] * 100],
+            "new_trades_halted": self.risk.halt_reason,
+            "daily_loss_stop_pct": self.s.daily_loss_limit * 100,
+            "drawdown_stop_pct": self.s.max_drawdown * 100,
+        }
+
+    def approve(self, symbol, direction, dollars, price, stop_pct, asset=None):
+        """Returns (ok, reason, qty). direction is long or short; stop_pct a fraction (0.02 = 2%)."""
+        if self.risk.halted:
+            return False, f"halted: {self.risk.halt_reason}", 0
+        if self.s.claude_share <= 0:
+            return False, "Claude isn't the trader right now (Settings > Who trades)", 0
+        if self.trades_today >= self.s.max_trades_per_day:
+            return False, f"already made {self.trades_today} trades today (limit {self.s.max_trades_per_day})", 0
+        if symbol in self.off_limits:
+            return False, f"{symbol} belongs to a code bot in share mode", 0
+        if symbol in self.positions:
+            return False, f"already holding {symbol}; close it first to change it", 0
+        if direction not in ("long", "short"):
+            return False, "direction must be long or short", 0
+        if not price or price < self.MIN_PRICE:
+            return False, f"price under ${self.MIN_PRICE:g} (no penny stocks)", 0
+        if not self.STOP_RANGE[0] <= stop_pct <= self.STOP_RANGE[1]:
+            return False, f"stop must be {self.STOP_RANGE[0]:.1%} to {self.STOP_RANGE[1]:.0%} from entry", 0
+        if asset is not None:
+            if not asset.get("tradable"):
+                return False, f"{symbol} isn't tradable on Alpaca", 0
+            if direction == "short" and not (asset.get("shortable") and asset.get("easy_to_borrow")):
+                return False, f"{symbol} can't be shorted right now", 0
+        eq = self.account["equity"]
+        caps = {"the one-position cap": eq * self.s.max_position_pct,
+                "the loss-per-trade cap": self.budget * self.s.risk_per_trade / stop_pct,
+                "your budget": self.budget - self.invested,
+                "the total-invested cap": eq * self.s.max_exposure - self.invested,
+                "buying power": self.account["buying_power"]}
+        allowed = min(caps.values())
+        qty = math.floor(min(dollars, allowed) / price)
+        if qty < 1:
+            return False, f"no room: {min(caps, key=caps.get)} leaves ${max(allowed, 0):,.0f}", 0
+        trimmed = "" if dollars <= allowed else f" (trimmed from ${dollars:,.0f} by {min(caps, key=caps.get)})"
+        return True, f"ok: {qty} shares, about ${qty * price:,.0f}{trimmed}", qty

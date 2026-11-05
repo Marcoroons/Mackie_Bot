@@ -108,11 +108,16 @@ async function renderHome() {
   const trades = h.trades.length ? h.trades.map(t => `<div class="trade"><span class="tag ${t.side === "BUY" ? "g" : "r"}">${t.side}</span>
       <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(t.what)}</div><div class="m" style="font-size:12px">${esc(t.bot)} · ${new Date(t.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</div></div>
       <b>${t.amount ? money(t.amount) : ""}</b></div>`).join("") : `<div class="empty">No trades yet.</div>`;
-  const claude = h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
-      <p>${esc(h.claude)}</p><a href="#lab" class="btn primary" style="display:inline-block;text-decoration:none">Open Lab</a></div>` : "";
+  const t = h.trader || {};
+  const trader = t.share > 0 ? `<div class="list-row"><div class="f"><div class="name">Claude</div><div class="desc">Makes the trading decisions with ${pctPlain(t.share)} of the account</div></div>
+      ${statusPill(t.last ? ["Trading", "g", ""] : ["Starting", "a", "Claude starts at the next market open."])}<div class="ret"><a href="#claude" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">Open</a></div></div>` : "";
+  const latest = t.last ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest decision</div>
+      <div class="bubble plain">${md(t.last.summary.slice(0, 600))}</div><a href="#claude" class="btn primary" style="display:inline-block;text-decoration:none">See all decisions</a></div>` : "";
+  const claude = latest || (h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
+      <p>${esc(h.claude)}</p><a href="#lab" class="btn primary" style="display:inline-block;text-decoration:none">Open Lab</a></div>` : "");
   if (h.empty) {
     body.innerHTML = `<div class="card"><h3>No account history yet</h3><div class="empty">Once the bots have run during market hours, your account value and the S&amp;P comparison appear here.</div></div>
-      <div class="row"><div class="card" style="flex:1"><h3 style="margin-bottom:8px">Your bots</h3>${bots}</div><div class="col side">${claude}</div></div>`;
+      <div class="row"><div class="card" style="flex:1"><h3 style="margin-bottom:8px">Your bots</h3>${trader}${bots}</div><div class="col side">${claude}</div></div>`;
     return;
   }
   const diff = h.spy_value != null ? h.value - h.spy_value : null;
@@ -134,7 +139,7 @@ async function renderHome() {
       <div class="card stat"><div class="label">Risk used ${info("How much of today's loss limit (in Settings) has been used up. At 100% the bots stop buying for the day.")}</div><div class="v">${pctPlain(h.risk_used)}</div><div class="h">Of your daily loss limit</div></div>
     </div>
     <div class="row">
-      <div class="card" style="flex:1;min-width:0"><div style="display:flex;align-items:center;margin-bottom:8px"><h3 style="flex:1">Your bots</h3><a href="#strategies" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">See all</a></div>${bots}</div>
+      <div class="card" style="flex:1;min-width:0"><div style="display:flex;align-items:center;margin-bottom:8px"><h3 style="flex:1">Who's trading</h3><a href="#strategies" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">See all</a></div>${trader}${bots}</div>
       <div class="col side"><div class="card"><h3 style="margin-bottom:8px">${h.trades_are_today ? "Today's trades" : "Latest trades"}</h3>${trades}</div>${claude}</div>
     </div>`;
 }
@@ -438,7 +443,7 @@ $("#chatlog").onclick = async e => {
 
 async function renderActivity() {
   const a = await api(`/activity?days=${state.adays}`);
-  const f = [["All", "All"], ["Trades", "trade"], ["Research", "research"], ["Changes", "change"], ["Alerts", "alert"]];
+  const f = [["All", "All"], ["Trades", "trade"], ["Claude", "research"], ["Changes", "change"], ["Alerts", "alert"]];
   $("#afilters").innerHTML = f.map(([l, k]) => `<button class="chip ${k === state.afilter ? "on" : ""}" data-f="${k}">${l}</button>`).join("");
   let day = "";
   const items = a.items.filter(i => state.afilter === "All" || i.kind === state.afilter);
@@ -462,27 +467,93 @@ async function renderActivity() {
 $("#afilters").onclick = e => { const c = e.target.closest("[data-f]"); if (c) { state.afilter = c.dataset.f; renderActivity(); } };
 $("#aperiod").onclick = e => { const b = e.target.closest("[data-d]"); if (!b) return; state.adays = Number(b.dataset.d); $$("#aperiod button").forEach(x => x.classList.toggle("on", x === b)); renderActivity(); };
 
+// Claude (the trader)
+
+const KIND = {open: "Planned the day", check: "Checked the market", review: "Reviewed the day"};
+const when = ts => new Date(ts).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
+function actionHtml(a) {
+  const i = a.input || {}, r = a.result || {};
+  if (a.tool === "place_trade") return `<div class="toggle-row"><span class="tag ${r.done ? (i.direction === "short" ? "r" : "g") : "a"}">${r.done ? (i.direction === "short" ? "SHORT" : "BUY") : "BLOCKED"}</span>
+      <div class="f"><b>${esc(i.symbol)}</b> ${r.done ? `${r.qty} shares at ${money(r.price)}, stop ${money(r.stop)}, target ${money(r.target)}, ${esc(i.hold)} trade` : esc(r.why || r.error || "")}<div class="desc" style="margin-top:2px">${esc(i.reason)}</div></div></div>`;
+  if (a.tool === "close_position") return `<div class="toggle-row"><span class="tag ${r.done ? "r" : "a"}">CLOSE</span><div class="f"><b>${esc(i.symbol)}</b><div class="desc" style="margin-top:2px">${esc(i.reason)}${r.done ? "" : ` (${esc(r.why || r.error)})`}</div></div></div>`;
+  if (a.tool === "write_journal") return `<div class="toggle-row"><span class="tag">${esc(cap(i.kind))}</span><div class="f desc">${esc(i.text)}</div></div>`;
+  return `<div class="toggle-row"><span class="tag a">!</span><div class="f desc">${esc(a.tool)}: ${esc(r.error || "")}</div></div>`;
+}
+async function renderClaude() {
+  const c = await api("/claude");
+  const mode = c.configured ? {claude: "Trades the whole account", share: "Trades 60% of the account", code: "Off: only the code bots trade"}[c.mode] : "Off: add ANTHROPIC_API_KEY on Railway";
+  const on = c.configured && c.share > 0;
+  const plan = c.plan || c.last_plan;
+  const runs = c.runs.filter(r => r.status !== "running");
+  const pos = c.positions.filter(p => !p.error);
+  $("#claude-body").innerHTML = `<div class="row">
+    <div class="col" style="flex:1;min-width:0;gap:16px">
+      <div class="card claude"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${c.plan || !plan ? "Today's plan" : "Latest plan"}</h3>${plan ? `<span class="m" style="font-size:12px">${when(plan.ts)}</span>` : ""}</div>
+        ${plan ? `<div class="bubble plain">${md(plan.text)}</div>` : `<div class="empty">Claude writes a plan at its first check after the market opens.</div>`}</div>
+      <div class="card"><h3 style="margin-bottom:4px">Decisions ${info("Every time Claude looks at the market it records what it did and why, including checks where it decided to do nothing.")}</h3>
+        ${runs.length ? runs.map(r => `<div class="version" style="flex-direction:column;gap:8px">
+            <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(KIND[r.kind] || r.kind)}</b>
+              ${r.status === "ok" ? "" : `<span class="pill r">${esc(cap(r.status))}</span>`}
+              <span class="m" style="font-size:12px">${when(r.ts)} · $${num(r.cost)}</span></div>
+            ${r.summary ? `<div class="bubble plain">${md(r.summary)}</div>` : ""}
+            ${(r.actions || []).filter(a => a.tool !== "write_journal" || a.input?.kind !== "plan").map(actionHtml).join("")}</div>`).join("")
+          : `<div class="empty">${on ? "No decisions yet. Claude starts at the next market open, or press Check now." : "Claude isn't trading. Turn it on in Settings > Who trades."}</div>`}
+      </div>
+    </div>
+    <div class="col side">
+      <div class="card set"><h3>Status</h3>
+        <div class="toggle-row"><div class="f"><b>Claude</b><div class="desc" style="margin-top:2px">${esc(mode)}</div></div><span class="pill ${on ? "g" : "a"}">${on ? "On" : "Off"}</span></div>
+        <div class="toggle-row"><div class="f"><b>How often</b><div class="desc" style="margin-top:2px">A plan at the open, a check every ${c.every_minutes} minutes, and a review after the close.</div></div></div>
+        <div class="toggle-row"><div class="f"><b>Last run</b><div class="desc" style="margin-top:2px">${c.last_run ? `${esc(KIND[c.last_run.kind] || c.last_run.kind)}, ${when(c.last_run.ts)}` : "Not yet"}</div></div></div>
+        <div class="toggle-row"><div class="f"><b>Cost today ${info("What Claude's API calls cost today. At the daily cap in Settings, Claude stops checking until tomorrow; the stops on open trades keep working.")}</b>
+          <div class="meter"><i style="width:${Math.min(100, 100 * c.spend.today / c.spend.cap)}%"></i></div>
+          <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month</div></div></div>
+      </div>
+      <div class="card"><h3 style="margin-bottom:4px">Open positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
+        ${pos.length ? pos.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${p.side} ${Math.abs(p.qty)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
+            <div class="desc">${p.reason ? esc(p.reason) : "Not opened by Claude."}${p.stop ? ` Stop ${money(p.stop)}, target ${money(p.target)}, ${esc(p.hold)} trade.` : ""}</div></div>`).join("") : `<div class="empty">Nothing open.</div>`}</div>
+      <div class="card"><h3 style="margin-bottom:4px">Lessons ${info("What Claude learned in its evening reviews. It reads these every morning before planning.")}</h3>
+        ${c.lessons.length ? c.lessons.map(l => `<div class="version"><div class="f desc">${esc(l.text)}</div><span class="m" style="font-size:11px;white-space:nowrap">${new Date(l.ts).toLocaleDateString([], {month: "short", day: "numeric"})}</span></div>`).join("") : `<div class="empty">None yet. Claude adds them after the close.</div>`}</div>
+    </div></div>`;
+}
+$("#claude-check").onclick = async () => {
+  const b = $("#claude-check"); b.disabled = true; b.textContent = "Claude is checking...";
+  try { const r = await waitJob((await api("/claude/check", {method: "POST"})).job); toast(r.status === "ok" ? "Claude finished its check." : `Claude: ${r.summary}`); renderClaude(); }
+  catch (err) { toast(err.message); }
+  finally { b.disabled = false; b.textContent = "Check now"; }
+};
+
 // Settings
 
 let settingsData = null;
 async function renderSettings() {
   const s = settingsData = await api("/settings");
-  const pctKeys = ["daily_loss_limit", "max_drawdown", "max_position_pct", "risk_per_trade"];
-  const tips = {daily_loss_limit: "Stop all new buys for the day after losing this much.", max_drawdown: "Stop new buys if the account falls this far from its high.",
-                max_position_pct: "Largest share of the account in a single position.", risk_per_trade: "Most a bot may lose on one trade, as a share of its money."};
-  const risk = pctKeys.map(k => { const l = s.limits[k], v = s.values[k];
-    return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${(v * 100).toFixed(2).replace(/\.?0+$/, "")}%</span></label>
-      <input type="range" name="${k}" min="${l.low}" max="${l.high}" step="0.0005" value="${v}"><div class="hint">${esc(tips[k])}</div></div>`; }).join("");
+  const pctKeys = ["daily_loss_limit", "max_drawdown", "max_position_pct", "risk_per_trade", "max_exposure"];
+  const tips = {daily_loss_limit: "Stop all new trades for the day after the account loses this much.", max_drawdown: "Stop new trades if the account falls this far from its high.",
+                max_position_pct: "Largest share of the account in a single position.", risk_per_trade: "Most one trade may lose if its stop is hit, as a share of the trader's money.",
+                max_exposure: "Most of the account invested at once, longs and shorts added up. Over 100% uses margin (borrowed money).",
+                agent_daily_spend: "Claude stops checking for the day once its API calls have cost this much. Stops on open trades keep working.",
+                max_trades_per_day: "Most new trades Claude may open in one day, so it can't overtrade."};
+  const slider = (k, step, wrap) => { const l = s.limits[k], v = s.values[k];
+    return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${fmtSetting(k, v)}</span></label>
+      <input type="range" name="${k}" min="${l.low}" max="${l.high}" step="${step}" value="${v}"><div class="hint">${esc(tips[k])}</div></div>`; };
+  const risk = pctKeys.map(k => slider(k, k === "max_exposure" ? 0.05 : 0.0005)).join("");
+  const modes = Object.entries(s.modes).map(([k, label]) => `<button data-mode="${k}" class="${s.values.trader_mode === k ? "on" : ""}" title="${esc(label)}">${{claude: "Claude", share: "Share", code: "Code bots"}[k]}</button>`).join("");
   const conn = Object.entries({alpaca: "Alpaca", supabase: "Supabase", claude: "Claude"}).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
       <span class="pill ${s.connections[k].ok ? "g" : "r"}">${s.connections[k].ok ? "Connected" : "Not connected"}</span></div>`).join("");
   const beat = s.worker.heartbeat ? new Date(s.worker.heartbeat) : null, alive = beat && Date.now() - beat < 5 * 60e3;
   $("#mode").innerHTML = s.paper ? "<b>Paper trading</b>Practice money only. No real trades." : "<b>Real money</b>The bots trade a live account.";
   $("#settings-body").innerHTML = `<div class="col">
       <div class="card set"><h3>Appearance</h3><div class="field"><label>Theme</label><div class="seg" style="width:max-content"><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button><button data-theme-set="system">Match my device</button></div></div></div>
-      <div class="card set"><h3>Risk limits</h3><div class="m" style="font-size:13px;margin-top:-4px">Hard stops written into the code. Claude cannot change these; only you can, here.</div><div id="risk">${risk}</div></div></div>
+      <div class="card set"><h3>Safety net</h3><div class="m" style="font-size:13px;margin-top:-4px">Hard limits in the code. Claude decides each trade inside these and can't change them. The defaults are sensible, so you don't need to touch them.</div><div id="risk">${risk}</div></div></div>
     <div class="col">
+      <div class="card set"><h3>Claude</h3>
+        <div class="field"><label>Who trades ${info("Claude: Claude makes every trading decision. Share: Claude trades 60% and the three code bots 40%, to compare them. Code bots: Claude stays out.")}</label>
+          <div class="seg" style="width:max-content" id="trader-mode">${modes}</div><div class="hint" id="mode-hint">${esc(s.modes[s.values.trader_mode] || "")}</div></div>
+        <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
+      </div>
       <div class="card set"><h3>Trading</h3>
-        <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new buys at once. Open positions keep their stops and the bots can still sell.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>
+        <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new trades at once. Open positions keep their stops and can still be closed.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>
         <div class="toggle-row"><div class="f"><b>${s.paper ? "Paper account" : "Live account"}</b><div class="desc" style="margin-top:2px">Switching to real money is done on Railway on purpose (ALPACA_PAPER), so it can't happen by accident.</div></div><span class="pill ${s.paper ? "a" : "r"}">${s.paper ? "Paper" : "Real money"}</span></div>
         <div class="toggle-row"><div class="f"><b>Always-on worker</b><div class="desc" style="margin-top:2px">${alive ? `Running. Last check-in ${beat.toLocaleTimeString()}.` : beat ? `Last seen ${beat.toLocaleString()}.` : "Not seen yet. It starts with the Railway service."}</div></div><span class="pill ${alive ? "g" : "a"}">${alive ? "Running" : "Not running"}</span></div>
       </div>
@@ -492,16 +563,27 @@ async function renderSettings() {
   applyTheme(pref);
 }
 $("#settings-body").addEventListener("input", e => {
-  if (e.target.type === "range") $(`[data-val="${e.target.name}"]`).textContent = `${(e.target.value * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+  if (e.target.type === "range") $(`[data-val="${e.target.name}"]`).textContent = fmtSetting(e.target.name, Number(e.target.value));
 });
-$("#settings-body").addEventListener("click", e => { if (e.target.id === "trading") e.target.classList.toggle("on"); });
+$("#settings-body").addEventListener("click", e => {
+  if (e.target.id === "trading") e.target.classList.toggle("on");
+  const m = e.target.closest("[data-mode]");
+  if (m) { $$("#trader-mode button").forEach(b => b.classList.toggle("on", b === m)); $("#mode-hint").textContent = settingsData.modes[m.dataset.mode]; }
+});
+function fmtSetting(k, v) {
+  if (k === "agent_daily_spend") return `$${Number(v).toFixed(2)}`;
+  if (k === "max_trades_per_day") return `${v}`;
+  return `${(v * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+}
 $("#save-settings").onclick = async () => {
   const body = {}, on = $("#trading").classList.contains("on");
   if (on !== settingsData.values.trading_enabled) body.trading_enabled = on;
-  $$("#risk input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
+  const mode = $("#trader-mode .on")?.dataset.mode;
+  if (mode && mode !== settingsData.values.trader_mode) body.trader_mode = mode;
+  $$("#risk input[type=range], #claude-limits input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
     if (Math.abs(v - settingsData.values[i.name]) > 1e-9) body[i.name] = v; });
   if (!Object.keys(body).length) return toast("Nothing changed.");
-  try { await api("/settings", {method: "PUT", body}); toast("Saved. The bots use these from their next check."); renderSettings(); }
+  try { await api("/settings", {method: "PUT", body}); toast("Saved. The trader uses these from its next check."); renderSettings(); }
   catch (err) { toast(err.message); }
 };
 
@@ -521,7 +603,7 @@ try { applyTheme(localStorage.getItem("mackie-theme") || "light"); } catch (e) {
 
 $("#period").onclick = e => { const b = e.target.closest("[data-p]"); if (!b) return; state.period = b.dataset.p; $$("#period button").forEach(x => x.classList.toggle("on", x === b)); renderHome().catch(showError("#home-body")); };
 const showError = sel => err => { if (!/log in/i.test(err.message)) $(sel).innerHTML = `<div class="err">${esc(err.message)}</div>`; };
-const views = {home: [renderHome, "#home-body"], strategies: [renderStrategies, "#slist"], lab: [renderLab, "#chatlog"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
+const views = {home: [renderHome, "#home-body"], claude: [renderClaude, "#claude-body"], strategies: [renderStrategies, "#slist"], lab: [renderLab, "#chatlog"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
 function route() {
   const v = (location.hash || "#home").slice(1), ok = views[v] ? v : "home";
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "v-" + ok));
