@@ -23,9 +23,11 @@ def _float(name, default):
 TRADER_MODES = {"claude": "Claude trades the whole account", "share": "Claude 60%, code bots 40%",
                 "code": "Only the code bots trade"}
 CLAUDE_SHARE = {"claude": 1.0, "share": 0.6, "code": 0.0}
+APPROVAL_MODES = {"ask": "Claude asks you before each new trade", "auto": "Claude trades on its own"}
 EDITABLE = {
     "trading_enabled": ("Bots are trading", None, None),
     "trader_mode": ("Who trades", None, None),
+    "approval_mode": ("Claude's trades", None, None),
     "agent_daily_spend": ("Claude spend per day ($)", 0.5, 50),
     "max_exposure": ("Most invested at once", 0.25, 2.0),
     "max_trades_per_day": ("Claude trades per day", 1, 40),
@@ -64,6 +66,8 @@ class Settings:
 
     # Claude as the trader (mackie/agent): who trades, how often it checks, and the safety net it can't change
     trader_mode: str = field(default_factory=lambda: _env("TRADER_MODE", "claude"))
+    approval_mode: str = field(default_factory=lambda: _env("APPROVAL_MODE", "auto"))  # ask = you approve each trade
+    proposal_minutes: int = field(default_factory=lambda: int(_env("PROPOSAL_MINUTES", 30)))
     agent_every_minutes: int = field(default_factory=lambda: int(_env("AGENT_EVERY_MINUTES", 20)))
     agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
     max_exposure: float = field(default_factory=lambda: _float("MAX_EXPOSURE", 1.0))  # total positions / equity

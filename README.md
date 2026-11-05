@@ -69,7 +69,22 @@ By default Claude makes the trading decisions (Settings > Who trades: Claude, Sh
 
 Claude sizes each trade itself, inside a safety net in `mackie/risk.py` (`AgentGuard`) that it can't change: a cap per position, a cap on the loss per trade at the stop, a cap on total invested (100% by default; up to 200% uses margin), a daily trade limit, the daily loss and drawdown stops, no stocks under $5, and shorts only when easy to borrow. A daily spend cap (`AGENT_DAILY_SPEND`, $5 by default) stops Claude calling the API once it has cost that much today. All of these are on the Settings page. The Claude page shows its plan, every decision with its reasons, open positions, lessons and the cost.
 
-After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs` and `agent_journal` tables and a `details` column on `orders`.
+**Claude trades straight away (default).** When Claude sees a setup it places the trade at once, so you don't lose the entry, and sends you the full report on Telegram: the strategy, why now, what it expects, what you'd lose at the stop, and when it would exit early. If you'd rather approve each trade first, set Settings > Claude's trades to "Claude asks you before each new trade". Proposals then wait on the Claude page (and come to Telegram with Approve and Decline buttons) for 30 minutes (`PROPOSAL_MINUTES`); day trades expire at 15:40 ET. Closing a trade and the automatic stops never wait.
+
+**Talk to Claude and the playbook.** The "Talk to Claude" chat on the Claude page (the same conversation as on Telegram) is where you discuss strategies with Claude. It can look up prices and news, and when you agree on a strategy it saves it to the playbook. Claude runs every strategy marked Running at each check, all at the same time, alongside its own judgement, and tags each trade with the strategy it came from. Pause or retire strategies on the Claude page or by telling Claude. Chat messages count toward the same daily Claude spend cap.
+
+**Instructions for Claude.** The box on the Claude page ("stay out of Tesla", "be careful this week") is read at every check. Claude follows it unless it would break the safety net. Claude can also update it when you tell it to in the chat.
+
+**Telegram.** Telegram bots are free; the only cost is Claude's API use.
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and pick a name. It gives you a token.
+2. On Railway, add `TELEGRAM_BOT_TOKEN` (that token) and redeploy.
+3. Open your new bot in Telegram and send `/start your-app-password` (your `DASHBOARD_PASSWORD`). Only that chat is listened to; everyone else is ignored.
+
+Then just write to it like a trading partner. Commands: `/status` (account, positions, what's running), `/pause` and `/resume` (stop or allow new trades), `/check` (look at the market now), `/new` (fresh conversation). You get a message for each trade Claude opens or closes, with the report, and the daily review after the close.
+
+**On your phone.** Open the Vercel address in Safari or Chrome and choose Add to Home Screen. Mackie then opens like an app, straight to the Claude page. Telegram (above) is the best way to get alerts. Without it, alerts can go to the free [ntfy](https://ntfy.sh) app: subscribe to a long random topic name, then add `NTFY_TOPIC` (that name) and `APP_URL` (your Vercel address) on Railway. ntfy alerts never include trade details, because anyone who knows the topic name can read them.
+
+After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs`, `agent_journal` and `agent_proposals` tables and a `details` column on `orders`.
 
 ## Dashboard pages
 

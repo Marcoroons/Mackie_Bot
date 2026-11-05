@@ -1,0 +1,242 @@
+"""The desk: marco talks strategy with Claude, on the Claude page or on Telegram.
+
+What they agree on goes in the playbook (bot_state "claude_playbook"). Active playbook strategies are in front of the
+trader at every check, so it runs all of them at the same time, each trade tagged with the strategy it came from.
+The chat itself is kept in daytrade_chats under the key "desk" so it carries on across the app and Telegram.
+
+Desk calls count toward the same daily Claude spend cap as the trader (saved in agent_runs as kind "chat").
+"""
+import json
+
+import anthropic
+
+from ..store import now
+from .trader import ClaudeTrader, cost_of, spent_today
+
+KEY = "desk"
+MAX_TOOL_CALLS = 12
+KEEP_MESSAGES = 40  # older chat is dropped (the playbook and journal keep what matters)
+
+SYSTEM = """You are Claude, the trader running marco's Alpaca paper-trading account (practice money, US stocks and
+ETFs). This is your desk chat with marco: he talks to you here (in the app or on Telegram) like a trading partner.
+
+Your job here:
+- Discuss ideas and strategies with him honestly. Say what you think of an idea, what the edge is (or why there
+  isn't one), and how it could go wrong. Use the price and news tools when real numbers would help.
+- When you both agree on a strategy, save it with save_strategy: a short name, when it trades (the setup), how
+  you enter, size, stop and exit, and which symbols. Active strategies in the playbook are run by you at every
+  check, all at the same time, alongside your own judgement. Pause or retire them with set_strategy_status when
+  marco asks or when they stop making sense.
+- If marco gives a standing instruction ("stay out of Tesla"), save it with set_instructions (it replaces the old
+  text, so keep what still applies).
+- If he wants you to act now, use run_check_now: it runs a full check with the trading tools.
+
+You don't place trades from this chat. The code's safety net (position cap, loss per trade, total invested, daily
+trade limit, daily loss and drawdown stops) applies to every trade and you can't change it.
+
+Write like a person in a chat: short, plain English, no headings. A few sentences unless he asks for detail."""
+
+_SYMBOLS = {"type": "array", "items": {"type": "string"}, "maxItems": 15}
+TOOLS = [
+    {"name": "look_up_prices", "description": "Latest price and recent history for up to 15 symbols.",
+     "input_schema": {"type": "object", "properties": {"symbols": _SYMBOLS}, "required": ["symbols"]}},
+    {"name": "read_news", "description": "Recent headlines (with summaries) for up to 15 symbols.",
+     "input_schema": {"type": "object", "properties": {"symbols": _SYMBOLS,
+                      "hours": {"type": "integer", "minimum": 1, "maximum": 72}}, "required": ["symbols"]}},
+    {"name": "find_movers", "description": "Today's biggest gainers and losers and the most traded stocks.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "save_strategy", "description": "Add a strategy to the playbook, or update one by passing its id. "
+     "Active strategies are traded at every check.",
+     "input_schema": {"type": "object", "properties": {
+         "id": {"type": "integer", "description": "Only to update an existing strategy."},
+         "name": {"type": "string"},
+         "rules": {"type": "string", "description": "Setup, entry, size, stop, target or exit, and when it's off."},
+         "symbols": {"type": "array", "items": {"type": "string"}, "description": "Empty means any."},
+         "hold": {"type": "string", "enum": ["day", "swing", "either"]},
+         "why": {"type": "string", "description": "The edge, in one or two sentences."}},
+         "required": ["name", "rules", "hold", "why"]}},
+    {"name": "set_strategy_status", "description": "Turn a playbook strategy on or off.",
+     "input_schema": {"type": "object", "properties": {"id": {"type": "integer"},
+                      "status": {"type": "string", "enum": ["active", "paused", "retired"]}},
+                      "required": ["id", "status"]}},
+    {"name": "set_instructions", "description": "Replace marco's standing instructions (read at every check).",
+     "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+    {"name": "run_check_now", "description": "Run a full trading check now (looks at the market and may trade).",
+     "input_schema": {"type": "object", "properties": {}}},
+]
+
+
+def playbook(store):
+    return (store.get_state("claude_playbook") or {}).get("strategies") or []
+
+
+def save_playbook(store, strategies):
+    store.set_state("claude_playbook", {"strategies": strategies})
+
+
+def set_status(store, strategy_id, status):
+    book = playbook(store)
+    s = next((x for x in book if x["id"] == strategy_id), None)
+    if not s:
+        return None
+    s["status"], s["updated"] = status, now().isoformat()
+    save_playbook(store, book)
+    return s
+
+
+def active(store):
+    return [s for s in playbook(store) if s.get("status") == "active"]
+
+
+class Desk:
+    def __init__(self, settings, broker, store, client=None):
+        self.s, self.broker, self.store = settings, broker, store
+        self.client = client or anthropic.Anthropic(api_key=settings.anthropic_key)
+        self.trader = ClaudeTrader(settings, broker, store, self.client)
+
+    def messages(self):
+        from ..daytrade.book import StrategyBook
+
+        return StrategyBook(self.store).chat(KEY)
+
+    def _save(self, messages):
+        from ..daytrade.book import StrategyBook
+
+        StrategyBook(self.store).save_chat(KEY, _trim(messages))
+
+    def reset(self):
+        self._save([])
+
+    def context(self):
+        try:
+            account, positions = self.broker.account(), self.broker.positions()
+            acct = {"equity": round(account["equity"], 2), "cash": round(account.get("cash", 0), 2),
+                    "positions": {s: {"qty": p["qty"], "pl": round(p["unrealized_pl"], 2)} for s, p in positions.items()}}
+        except Exception as e:
+            acct = f"account not available ({e})"[:200]
+        last = next((r for r in self.store.recent("agent_runs", limit=20) if r.get("kind") != "chat"), None)
+        return json.dumps({
+            "time": now().isoformat()[:16], "account": acct,
+            "trading_enabled": self.s.trading_enabled, "approval_mode": self.s.approval_mode,
+            "playbook": playbook(self.store),
+            "marcos_instructions": (self.store.get_state("claude_instructions") or {}).get("text") or "none",
+            "your_last_check": last and {"ts": str(last.get("ts"))[:16], "summary": (last.get("summary") or "")[:800]},
+            "spent_on_claude_today": f"${spent_today(self.store):.2f} of ${self.s.agent_daily_spend:.2f}",
+        }, default=str, indent=1)
+
+    def _call(self, name, a):
+        try:
+            if name == "look_up_prices":
+                return self.trader._prices(a["symbols"]), False
+            if name == "read_news":
+                return self.trader._news(a["symbols"], a.get("hours", 24)), False
+            if name == "find_movers":
+                return self.broker.movers(), False
+            if name == "save_strategy":
+                book = playbook(self.store)
+                fields = {"name": a["name"][:80], "rules": a["rules"][:3000], "hold": a["hold"], "why": a["why"][:600],
+                          "symbols": [x.upper() for x in a.get("symbols") or []][:20], "updated": now().isoformat()}
+                s = next((x for x in book if x["id"] == a.get("id")), None) if a.get("id") else None
+                if s:
+                    s.update(fields)
+                else:
+                    s = {"id": max([x["id"] for x in book] or [0]) + 1, "status": "active",
+                         "created": now().isoformat(), **fields}
+                    book.append(s)
+                save_playbook(self.store, book)
+                return {"saved": True, "id": s["id"], "status": s["status"]}, False
+            if name == "set_strategy_status":
+                s = set_status(self.store, int(a["id"]), a["status"])
+                return ({"saved": True, "id": s["id"], "status": s["status"]}, False) if s else (
+                    {"error": f"no strategy {a['id']}"}, True)
+            if name == "set_instructions":
+                self.store.set_state("claude_instructions", {"text": a["text"][:2000], "updated": now().isoformat()})
+                return {"saved": True}, False
+            if name == "run_check_now":
+                if not self.broker.clock()["is_open"]:
+                    return {"error": "the market is closed, so a check can't trade now"}, True
+                r = self.trader.run("check")
+                return {"status": r.get("status"), "summary": r.get("summary"), "actions": r.get("actions")}, False
+            return {"error": f"unknown tool {name}"}, True
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"[:500]}, True
+
+    def talk(self, text, source="app"):
+        """marco's message in, Claude's reply out. The chat is saved after every message."""
+        spent = spent_today(self.store)
+        if spent >= self.s.agent_daily_spend:
+            return f"I've used today's Claude budget (${spent:.2f}), so I can't answer until tomorrow."
+        messages = self.messages()
+        start, failed = len(messages), False
+        messages.append({"role": "user", "content": [
+            {"type": "text", "text": f"<context>\n{self.context()}\n</context>"},
+            {"type": "text", "text": text if source == "app" else f"(from {source}) {text}"}]})
+        reply, calls, cost = "", 0, 0.0
+        while True:
+            try:
+                response = self.client.beta.messages.create(
+                    model=self.s.claude_model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
+                    output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
+                    betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+            except anthropic.APIStatusError as e:
+                reply, failed = f"Claude couldn't answer ({e.status_code}): {e.message}", True
+                break
+            except anthropic.APIConnectionError:
+                reply, failed = "Couldn't reach Claude. Try again in a minute.", True
+                break
+            cost += cost_of(self.s.claude_model, response.usage)
+            messages.append({"role": "assistant",
+                             "content": [b.model_dump(mode="json", exclude_none=True) for b in response.content]})
+            out_text = "\n\n".join(b.text for b in response.content if b.type == "text")
+            uses = [b for b in response.content if b.type == "tool_use"]
+            if response.stop_reason == "refusal":
+                reply = out_text or "Claude declined to answer that."
+                break
+            if response.stop_reason != "tool_use" or not uses:
+                reply = out_text
+                break
+            results = []
+            for b in uses:
+                calls += 1
+                if calls > MAX_TOOL_CALLS:
+                    out, err = {"error": "tool budget used; answer marco now"}, True
+                elif spent + cost >= self.s.agent_daily_spend:
+                    out, err = {"error": "daily Claude budget used; answer marco now"}, True
+                else:
+                    out, err = self._call(b.name, b.input)
+                results.append({"type": "tool_result", "tool_use_id": b.id, "content": json.dumps(out, default=str),
+                                **({"is_error": True} if err else {})})
+            messages.append({"role": "user", "content": results})
+        if failed:  # an API error: keep the chat as it was, so it never ends on an unanswered turn
+            messages = messages[:start]
+        self._save(messages)
+        self.store.insert("agent_runs", {"ts": now(), "kind": "chat", "status": "ok", "cost": round(cost, 4),
+                                         "summary": f"chat ({source}): {text[:200]}", "tool_calls": calls})
+        return reply
+
+
+def _is_start(m):
+    """A user turn that starts with marco's words (not tool results), so the chat can safely begin there."""
+    c = m.get("content")
+    return m.get("role") == "user" and isinstance(c, list) and c and c[0].get("type") == "text"
+
+
+def _trim(messages):
+    if len(messages) <= KEEP_MESSAGES:
+        return messages
+    for i in range(len(messages) - KEEP_MESSAGES, len(messages)):
+        if _is_start(messages[i]):
+            return messages[i:]
+    return messages[-1:] if messages and _is_start(messages[-1]) else []
+
+
+def transcript(messages):
+    """What the app shows: marco's words and Claude's replies, without context and tool plumbing."""
+    out = []
+    for m in messages:
+        blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
+        words = [b["text"] for b in blocks if b.get("type") == "text" and b.get("text")
+                 and not b["text"].startswith("<context>")]
+        if words:
+            out.append({"role": m["role"], "text": "\n\n".join(words)})
+    return out

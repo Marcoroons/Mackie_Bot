@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -29,11 +29,11 @@ def test_claude_trades_through_the_safety_net():
         [text("Checking."), tool("look_up_prices", {"symbols": ["NVDA", "SPY"]}), tool("find_movers", {}, 2)],
         [tool("write_journal", {"kind": "plan", "text": "Lean long tech."}),
          tool("place_trade", {"symbol": "NVDA", "direction": "long", "dollars": 50_000, "stop_pct": 2,
-                              "target_pct": 5, "hold": "swing", "reason": "strong trend"}, 2),
+                              "target_pct": 5, "hold": "swing", "reason": "strong trend", "report": "r"}, 2),
          tool("place_trade", {"symbol": "GME", "direction": "short", "dollars": 5_000, "stop_pct": 3,
-                              "target_pct": 6, "hold": "day", "reason": "fade"}, 3)],
+                              "target_pct": 6, "hold": "day", "reason": "fade", "report": "r"}, 3)],
         [text("Bought NVDA; GME couldn't be shorted.")]])
-    r = trader.ClaudeTrader(settings(), broker, store, fake).run("open")
+    r = trader.ClaudeTrader(settings(approval_mode="auto"), broker, store, fake).run("open")
     assert r["status"] == "ok" and "Bought NVDA" in r["summary"]
     ctx = fake.requests[0]["messages"][0]["content"][0]["text"]
     assert '"your_budget": 100000.0' in ctx and '"run": "open"' in ctx
@@ -87,3 +87,30 @@ def test_review_cannot_trade_and_code_bots_step_aside():
     assert store.recent("bot_runs", ts_col="started_at")[0]["bots"] == []
     tick(settings(trader_mode="code"), broker, store)
     assert store.recent("bot_runs", ts_col="started_at")[0]["bots"] == ["intraday", "weekly", "news"]
+
+
+def test_ask_mode_waits_for_marco(monkeypatch):
+    sent = []
+    monkeypatch.setattr(trader, "notify", lambda title, msg, **kw: sent.append((title, kw.get("buttons"))))
+    store, broker = MemoryStore(verbose=False), FakeBroker(closes=closes())
+    store.set_state("claude_instructions", {"text": "No shorts this week."})
+    trade = {"symbol": "NVDA", "direction": "long", "dollars": 10_000, "stop_pct": 2, "target_pct": 5,
+             "hold": "swing", "reason": "trend", "report": "## Plan\nBuy the trend."}
+    fake = FakeClaude([[tool("place_trade", trade)], [tool("place_trade", trade, 2)], [text("Asked marco.")]])
+    t = trader.ClaudeTrader(settings(approval_mode="ask"), broker, store, fake)
+    r = t.run("check")
+    assert '"marcos_instructions": "No shorts this week."' in fake.requests[0]["messages"][0]["content"][0]["text"]
+    assert r["actions"][0]["result"]["sent_for_approval"] and "already waiting" in r["actions"][1]["result"]["why"]
+    p = trader.pending_proposals(store)[0]
+    assert not broker.orders and sent == [("Claude has a trade for you",
+                                           [[("Approve", f"approve:{p['id']}"), ("Decline", f"decline:{p['id']}")]])]
+    assert p["qty"] == 100 and p["report"].startswith("## Plan")
+
+    assert t.decide(p["id"], approve=True)["status"] == "approved"
+    assert broker.orders == [("bracket", "NVDA", "buy", 100, 98.0, 105.0)] and len(sent) == 1  # no second alert
+    assert t.decide(p["id"], approve=True)["why"] == "already approved"
+
+    store.insert("agent_proposals", {"ts": trader.now(), "status": "pending", "symbol": "AMD",
+                                     "expires_at": trader.now() - timedelta(minutes=1)})
+    assert trader.pending_proposals(store) == []
+    assert [x["status"] for x in trader.proposals(store)][:1] == ["expired"]

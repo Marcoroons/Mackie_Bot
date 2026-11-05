@@ -191,12 +191,12 @@ def activity(store, book, s, days=1):
 
 def claude_page(store, s, broker=None):
     """Everything the Claude page shows: its plan, decisions with reasons, lessons, positions and what it costs."""
-    from ..agent.trader import et_day_start, spent_today
+    from ..agent.trader import et_day_start, proposals, spent_today
 
     day = et_day_start()
     journal = store.recent("agent_journal", limit=300)
     plans = [j for j in journal if j.get("kind") == "plan"]
-    runs = store.recent("agent_runs", limit=60)
+    runs = [r for r in store.recent("agent_runs", limit=120) if r.get("kind") != "chat"][:60]
     month = day.replace(day=1)
     trades = [dict(_order_row(o, s), details=o.get("details")) for o in store.recent("orders", "submitted_at", limit=300)
               if o.get("bot") == "claude"][:40]
@@ -216,6 +216,10 @@ def claude_page(store, s, broker=None):
     last = runs[0] if runs else None
     return {
         "mode": s.trader_mode, "share": s.claude_share, "configured": bool(s.anthropic_key),
+        "approval_mode": s.approval_mode,
+        "instructions": store.get_state("claude_instructions") or {},
+        "playbook": (store.get_state("claude_playbook") or {}).get("strategies") or [],
+        "proposals": [{k: v for k, v in p.items() if k != "agent_run"} for p in proposals(store, limit=40)],
         "every_minutes": s.agent_every_minutes, "model": s.claude_model,
         "plan": plans[0] if plans and _t(plans[0]["ts"]) >= day else None,
         "last_plan": plans[0] if plans else None,

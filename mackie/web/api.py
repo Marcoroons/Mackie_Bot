@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ..config import EDITABLE, TRADER_MODES, Settings
+from ..config import APPROVAL_MODES, EDITABLE, TRADER_MODES, Settings
 from ..daytrade import engine
 from ..daytrade.book import StrategyBook
 from ..daytrade.coach import Coach, _summary
@@ -50,6 +50,15 @@ class Message(BaseModel):
     text: str
     key: str = "coach"
     strategy_id: int | None = None
+
+
+class Instructions(BaseModel):
+    text: str
+
+
+class Decision(BaseModel):
+    approve: bool
+    note: str = ""
 
 
 class Restore(BaseModel):
@@ -87,6 +96,11 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
 
             scorer = SentimentScorer(settings)
         threading.Thread(target=run, args=(settings, broker, store, scorer), daemon=True, name="worker").start()
+        if os.environ.get("TELEGRAM_BOT_TOKEN") and settings.anthropic_key:
+            from ..telegram import Bot
+
+            bot = Bot(settings, broker, store, password)
+            threading.Thread(target=bot.run, daemon=True, name="telegram").start()
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -143,7 +157,9 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         live = settings.with_overrides(store)
         h = home(store, live, book, period)
         runs = [r for r in store.recent("agent_runs", limit=10) if r.get("status") == "ok" and r.get("summary")]
-        h["trader"] = {"mode": live.trader_mode, "share": live.claude_share,
+        from ..agent.trader import pending_proposals
+
+        h["trader"] = {"mode": live.trader_mode, "share": live.claude_share, "waiting": len(pending_proposals(store)),
                        "last": runs[0] and {"ts": str(runs[0]["ts"]), "kind": runs[0]["kind"], "summary": runs[0]["summary"]}
                        if runs else None}
         return h
@@ -294,6 +310,72 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
     def get_claude():
         return claude_page(store, settings.with_overrides(store), broker)
 
+    @app.put("/api/claude/instructions", dependencies=guard)
+    def put_instructions(body: Instructions):
+        saved = {"text": body.text.strip()[:4000], "updated_at": now().isoformat()}
+        store.set_state("claude_instructions", saved)
+        return saved
+
+    @app.post("/api/claude/proposals/{proposal_id}", dependencies=guard)
+    def decide(proposal_id: int, body: Decision):
+        if broker is None:
+            raise HTTPException(400, "Add the Alpaca keys on Railway first.")
+        from ..agent.trader import ClaudeTrader
+
+        out = ClaudeTrader(settings.with_overrides(store), broker, store, client=object()).decide(
+            proposal_id, body.approve, body.note)
+        if not out["ok"]:
+            why = out.get("why") or (out.get("result") or {}).get("why") or "it couldn't be placed"
+            raise HTTPException(409, f"Not traded: {why}.")
+        return out
+
+    # Desk: talk strategy with Claude. Agreed strategies go in the playbook, which Claude trades at every check.
+
+    def desk():
+        live = settings.with_overrides(store)
+        if not live.anthropic_key or broker is None:
+            raise HTTPException(400, "Claude needs ANTHROPIC_API_KEY and the Alpaca keys on Railway.")
+        from ..agent.desk import Desk
+
+        return Desk(live, broker, store, coach_client)
+
+    @app.get("/api/desk", dependencies=guard)
+    def get_desk():
+        from ..agent.desk import playbook, transcript
+        from ..daytrade.book import StrategyBook
+
+        return {"messages": transcript(StrategyBook(store).chat("desk"))[-60:], "playbook": playbook(store)}
+
+    @app.post("/api/desk", dependencies=guard)
+    def talk(body: Message):
+        if not body.text.strip():
+            raise HTTPException(422, "Write a message first.")
+        d = desk()
+
+        def work(event):
+            event("thinking", "Claude is thinking...")
+            return {"reply": d.talk(body.text.strip()[:4000])}
+
+        return {"job": jobs.start(work, "desk chat")}
+
+    @app.post("/api/desk/reset", dependencies=guard)
+    def reset_desk():
+        from ..daytrade.book import StrategyBook
+
+        StrategyBook(store).save_chat("desk", [])
+        return {"ok": True}
+
+    @app.post("/api/playbook/{strategy_id}", dependencies=guard)
+    def playbook_status(strategy_id: int, body: Status):
+        from ..agent.desk import set_status
+
+        if body.status not in ("active", "paused", "retired"):
+            raise HTTPException(422, "Status must be active, paused or retired.")
+        s = set_status(store, strategy_id, body.status)
+        if not s:
+            raise HTTPException(404, "No such strategy.")
+        return s
+
     @app.post("/api/claude/check", dependencies=guard)
     def claude_check():
         live = settings.with_overrides(store)
@@ -313,6 +395,7 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         state = store.get_state("worker")
         beat = state.get("heartbeat")
         return {"values": {k: getattr(live, k) for k in EDITABLE}, "modes": TRADER_MODES,
+                "approval_modes": APPROVAL_MODES,
                 "limits": {k: {"label": v[0], "low": v[1], "high": v[2]} for k, v in EDITABLE.items()},
                 "paper": settings.alpaca_paper, "allocations": {"intraday": live.alloc_intraday,
                                                                 "weekly": live.alloc_weekly, "news": live.alloc_news},
@@ -324,6 +407,8 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             return "on" if v else "off"
         if k == "trader_mode":
             return TRADER_MODES.get(v, v)
+        if k == "approval_mode":
+            return APPROVAL_MODES.get(v, v)
         if k == "agent_daily_spend":
             return f"${v:g}"
         if k == "max_trades_per_day":
@@ -343,6 +428,9 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             elif k == "trader_mode":
                 if v not in TRADER_MODES:
                     raise HTTPException(422, f"Who trades must be one of {', '.join(TRADER_MODES)}.")
+            elif k == "approval_mode":
+                if v not in APPROVAL_MODES:
+                    raise HTTPException(422, f"Claude's trades must be one of {', '.join(APPROVAL_MODES)}.")
             else:
                 v = float(v)
                 if not low <= v <= high:
@@ -365,6 +453,13 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                "claude": {"ok": bool(settings.anthropic_key),
                           "detail": f"{settings.claude_model}: lab chat, news reading and nightly research"
                           if settings.anthropic_key else "Add ANTHROPIC_API_KEY on Railway."}}
+        from ..telegram import chat_id
+
+        tg = os.environ.get("TELEGRAM_BOT_TOKEN")
+        out["telegram"] = {"ok": bool(tg and chat_id(store)),
+                           "detail": "Connected: trades, reviews and chat on your phone" if tg and chat_id(store)
+                           else "Send your bot /start and your app password to connect." if tg
+                           else "Optional: add TELEGRAM_BOT_TOKEN on Railway (see README > Telegram)."}
         if broker is not None:
             try:
                 account = broker.account()
