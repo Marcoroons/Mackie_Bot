@@ -38,6 +38,7 @@ async function waitJob(id, onEvent) {
 }
 
 function toast(msg) {
+  $$(".toast").forEach(x => x.remove());
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), 3500);
 }
@@ -111,10 +112,11 @@ async function renderHome() {
   const t = h.trader || {};
   const trader = t.share > 0 ? `<div class="list-row"><div class="f"><div class="name">Claude</div><div class="desc">Makes the trading decisions with ${pctPlain(t.share)} of the account</div></div>
       ${statusPill(t.last ? ["Trading", "g", ""] : ["Starting", "a", "Claude starts at the next market open."])}<div class="ret"><a href="#claude" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">Open</a></div></div>` : "";
+  const ask = t.waiting ? `<a href="#claude" class="card waiting" style="text-decoration:none;color:inherit;display:block"><b>Claude is waiting for you</b><div class="desc" style="margin-top:4px">${t.waiting} trade${t.waiting > 1 ? "s" : ""} to approve or decline. Tap to review.</div></a>` : "";
   const latest = t.last ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest decision</div>
       <div class="bubble plain">${md(t.last.summary.slice(0, 600))}</div><a href="#claude" class="btn primary" style="display:inline-block;text-decoration:none">See all decisions</a></div>` : "";
-  const claude = latest || (h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
-      <p>${esc(h.claude)}</p><a href="#lab" class="btn primary" style="display:inline-block;text-decoration:none">Open Lab</a></div>` : "");
+  const claude = ask + (latest || (h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
+      <p>${esc(h.claude)}</p><a href="#lab" class="btn primary" style="display:inline-block;text-decoration:none">Open Lab</a></div>` : ""));
   if (h.empty) {
     body.innerHTML = `<div class="card"><h3>No account history yet</h3><div class="empty">Once the bots have run during market hours, your account value and the S&amp;P comparison appear here.</div></div>
       <div class="row"><div class="card" style="flex:1"><h3 style="margin-bottom:8px">Your bots</h3>${trader}${bots}</div><div class="col side">${claude}</div></div>`;
@@ -486,8 +488,28 @@ async function renderClaude() {
   const plan = c.plan || c.last_plan;
   const runs = c.runs.filter(r => r.status !== "running");
   const pos = c.positions.filter(p => !p.error);
+  const waiting = c.proposals.filter(p => p.status === "pending");
+  const answered = c.proposals.filter(p => p.status !== "pending").slice(0, 8);
+  const mins = p => Math.max(0, Math.round((new Date(p.expires_at) - Date.now()) / 60000));
+  const proposalHtml = p => `<div class="proposal" data-id="${p.id}">
+      <div style="display:flex;gap:8px;align-items:center"><span class="tag ${p.direction === "short" ? "r" : "g"}">${p.direction === "short" ? "SHORT" : "BUY"}</span>
+        <b style="flex:1;font-size:16px">${esc(p.symbol)}</b><span class="pill a">${mins(p)} min left</span></div>
+      <div class="mini">
+        <div><div class="k">Amount</div><div class="v">${money(p.qty * p.price)}</div></div>
+        <div><div class="k">Stop ${info("If the price moves this far against the trade, Alpaca closes it automatically.")}</div><div class="v r">-${num(p.stop_pct, 1)}%</div></div>
+        <div><div class="k">Target</div><div class="v g">+${num(p.target_pct, 1)}%</div></div>
+        <div><div class="k">Lose at stop ${info("Roughly what you'd lose if the stop is hit.")}</div><div class="v">${money(p.qty * p.price * p.stop_pct / 100)}</div></div>
+      </div>
+      <div class="bubble plain">${md(p.report || p.reason)}</div>
+      <div class="hint">${esc(cap(p.hold))} trade · ${p.qty} shares at about ${money(p.price)} · safety net: ${esc(p.guard || "ok")}</div>
+      <input class="note" placeholder="Note for Claude (optional), e.g. why you're declining">
+      <div style="display:flex;gap:8px"><button class="btn primary" data-approve="1">Approve and trade</button><button class="btn" data-approve="0">Decline</button></div></div>`;
+  const ins = c.instructions || {};
+  const approvalNote = c.approval_mode === "ask" ? "Claude asks you before every new trade. Closing a trade and the automatic stops don't wait for you."
+    : "Claude trades on its own. You can make it ask first in Settings > Claude's trades.";
   $("#claude-body").innerHTML = `<div class="row">
     <div class="col" style="flex:1;min-width:0;gap:16px">
+      ${waiting.length ? `<div class="card waiting"><h3>Waiting for you</h3><div class="m" style="font-size:13px">Claude wants to make ${waiting.length === 1 ? "this trade" : "these trades"}. Nothing happens until you approve.</div>${waiting.map(proposalHtml).join("")}</div>` : ""}
       <div class="card claude"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${c.plan || !plan ? "Today's plan" : "Latest plan"}</h3>${plan ? `<span class="m" style="font-size:12px">${when(plan.ts)}</span>` : ""}</div>
         ${plan ? `<div class="bubble plain">${md(plan.text)}</div>` : `<div class="empty">Claude writes a plan at its first check after the market opens.</div>`}</div>
       <div class="card"><h3 style="margin-bottom:4px">Decisions ${info("Every time Claude looks at the market it records what it did and why, including checks where it decided to do nothing.")}</h3>
@@ -501,7 +523,12 @@ async function renderClaude() {
       </div>
     </div>
     <div class="col side">
+      <div class="card set"><h3>Instructions for Claude ${info("Claude reads this at every check and follows it, as long as it fits inside the safety net.")}</h3>
+        <textarea id="instructions" class="field-text" placeholder="e.g. Stay out of Tesla. Be careful this week, the Fed meets on Wednesday.">${esc(ins.text || "")}</textarea>
+        <div style="display:flex;align-items:center;gap:8px"><button class="btn primary" id="save-instructions">Save</button><span class="m" style="font-size:12px">${ins.updated_at ? `Saved ${when(ins.updated_at)}` : ""}</span></div>
+      </div>
       <div class="card set"><h3>Status</h3>
+        <div class="toggle-row"><div class="f"><b>Approvals</b><div class="desc" style="margin-top:2px">${esc(approvalNote)}</div></div><span class="pill ${c.approval_mode === "ask" ? "g" : "a"}">${c.approval_mode === "ask" ? "You approve" : "Automatic"}</span></div>
         <div class="toggle-row"><div class="f"><b>Claude</b><div class="desc" style="margin-top:2px">${esc(mode)}</div></div><span class="pill ${on ? "g" : "a"}">${on ? "On" : "Off"}</span></div>
         <div class="toggle-row"><div class="f"><b>How often</b><div class="desc" style="margin-top:2px">A plan at the open, a check every ${c.every_minutes} minutes, and a review after the close.</div></div></div>
         <div class="toggle-row"><div class="f"><b>Last run</b><div class="desc" style="margin-top:2px">${c.last_run ? `${esc(KIND[c.last_run.kind] || c.last_run.kind)}, ${when(c.last_run.ts)}` : "Not yet"}</div></div></div>
@@ -512,10 +539,27 @@ async function renderClaude() {
       <div class="card"><h3 style="margin-bottom:4px">Open positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
         ${pos.length ? pos.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${p.side} ${Math.abs(p.qty)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
             <div class="desc">${p.reason ? esc(p.reason) : "Not opened by Claude."}${p.stop ? ` Stop ${money(p.stop)}, target ${money(p.target)}, ${esc(p.hold)} trade.` : ""}</div></div>`).join("") : `<div class="empty">Nothing open.</div>`}</div>
+      ${answered.length ? `<div class="card"><h3 style="margin-bottom:4px">Your answers</h3>${answered.map(p => `<div class="version"><div class="f"><b>${esc(p.symbol)}</b> <span class="m">${esc(p.direction)}</span>${p.note ? `<div class="desc">${esc(p.note)}</div>` : ""}</div>
+          <span class="pill ${{approved: "g", declined: "r", failed: "r"}[p.status] || "m"}">${esc(cap(p.status))}</span></div>`).join("")}</div>` : ""}
       <div class="card"><h3 style="margin-bottom:4px">Lessons ${info("What Claude learned in its evening reviews. It reads these every morning before planning.")}</h3>
         ${c.lessons.length ? c.lessons.map(l => `<div class="version"><div class="f desc">${esc(l.text)}</div><span class="m" style="font-size:11px;white-space:nowrap">${new Date(l.ts).toLocaleDateString([], {month: "short", day: "numeric"})}</span></div>`).join("") : `<div class="empty">None yet. Claude adds them after the close.</div>`}</div>
     </div></div>`;
 }
+$("#claude-body").addEventListener("click", async e => {
+  if (e.target.id === "save-instructions") {
+    try { await api("/claude/instructions", {method: "PUT", body: {text: $("#instructions").value}}); toast("Saved. Claude reads it at its next check."); renderClaude(); }
+    catch (err) { toast(err.message); }
+  }
+  const b = e.target.closest("[data-approve]");
+  if (!b) return;
+  const card = b.closest(".proposal"), approve = b.dataset.approve === "1";
+  card.querySelectorAll("button").forEach(x => x.disabled = true);
+  try {
+    await api(`/claude/proposals/${card.dataset.id}`, {method: "POST", body: {approve, note: card.querySelector(".note").value}});
+    toast(approve ? "Approved. The trade is placed." : "Declined. Claude will see your note.");
+  } catch (err) { toast(err.message); }
+  renderClaude();
+});
 $("#claude-check").onclick = async () => {
   const b = $("#claude-check"); b.disabled = true; b.textContent = "Claude is checking...";
   try { const r = await waitJob((await api("/claude/check", {method: "POST"})).job); toast(r.status === "ok" ? "Claude finished its check." : `Claude: ${r.summary}`); renderClaude(); }
@@ -550,6 +594,8 @@ async function renderSettings() {
       <div class="card set"><h3>Claude</h3>
         <div class="field"><label>Who trades ${info("Claude: Claude makes every trading decision. Share: Claude trades 60% and the three code bots 40%, to compare them. Code bots: Claude stays out.")}</label>
           <div class="seg" style="width:max-content" id="trader-mode">${modes}</div><div class="hint" id="mode-hint">${esc(s.modes[s.values.trader_mode] || "")}</div></div>
+        <div class="field"><label>Claude's trades ${info("Ask me first: Claude sends you each new trade with a full report, and nothing happens until you approve. On its own: Claude trades without asking.")}</label>
+          <div class="seg" style="width:max-content" id="approval-mode">${Object.keys(s.approval_modes).map(k => `<button data-approval="${k}" class="${s.values.approval_mode === k ? "on" : ""}">${{ask: "Ask me first", auto: "On its own"}[k]}</button>`).join("")}</div></div>
         <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
       </div>
       <div class="card set"><h3>Trading</h3>
@@ -567,6 +613,8 @@ $("#settings-body").addEventListener("input", e => {
 });
 $("#settings-body").addEventListener("click", e => {
   if (e.target.id === "trading") e.target.classList.toggle("on");
+  const ap = e.target.closest("[data-approval]");
+  if (ap) $$("#approval-mode button").forEach(b => b.classList.toggle("on", b === ap));
   const m = e.target.closest("[data-mode]");
   if (m) { $$("#trader-mode button").forEach(b => b.classList.toggle("on", b === m)); $("#mode-hint").textContent = settingsData.modes[m.dataset.mode]; }
 });
@@ -580,6 +628,8 @@ $("#save-settings").onclick = async () => {
   if (on !== settingsData.values.trading_enabled) body.trading_enabled = on;
   const mode = $("#trader-mode .on")?.dataset.mode;
   if (mode && mode !== settingsData.values.trader_mode) body.trader_mode = mode;
+  const approval = $("#approval-mode .on")?.dataset.approval;
+  if (approval && approval !== settingsData.values.approval_mode) body.approval_mode = approval;
   $$("#risk input[type=range], #claude-limits input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
     if (Math.abs(v - settingsData.values[i.name]) > 1e-9) body[i.name] = v; });
   if (!Object.keys(body).length) return toast("Nothing changed.");

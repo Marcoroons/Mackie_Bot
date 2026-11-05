@@ -123,3 +123,19 @@ def test_claude_page_and_who_trades(setup):
     assert s["values"]["trader_mode"] == "share" and s["values"]["max_trades_per_day"] == 5
     assert "Who trades: Claude trades the whole account to Claude 60%, code bots 40%" in s["history"][-1]["changes"]
     assert Settings(anthropic_key="a").with_overrides(store).claude_share == 0.6
+
+
+def test_instructions_and_approving_a_trade(setup):
+    client, store, _ = setup
+    assert client.put("/api/claude/instructions", json={"text": " No Tesla. "}).json()["text"] == "No Tesla."
+    store.insert("agent_proposals", {"ts": now(), "status": "pending", "symbol": "NVDA", "direction": "long",
+                                     "dollars": 5000, "stop_pct": 2, "target_pct": 4, "hold": "swing",
+                                     "reason": "trend", "report": "full report", "expires_at": now() + timedelta(minutes=20)})
+    c = client.get("/api/claude").json()
+    assert c["approval_mode"] == "ask" and c["instructions"]["text"] == "No Tesla."
+    pid = c["proposals"][0]["id"]
+    assert client.get("/api/home").json()["trader"]["waiting"] == 1
+    r = client.post(f"/api/claude/proposals/{pid}", json={"approve": True, "note": "go"}).json()
+    assert r["status"] == "approved" and r["result"]["qty"] == 50
+    assert client.post(f"/api/claude/proposals/{pid}", json={"approve": False}).status_code == 409
+    assert client.put("/api/settings", json={"approval_mode": "auto"}).json()["values"]["approval_mode"] == "auto"

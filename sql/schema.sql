@@ -190,6 +190,29 @@ create table if not exists agent_journal (
 
 alter table orders add column if not exists details jsonb;
 
+-- Trades Claude asks marco to approve (Settings > Claude's trades: ask)
+create table if not exists agent_proposals (
+  id bigint generated always as identity primary key,
+  ts timestamptz not null default now(),
+  status text,                      -- pending | approved | declined | expired | failed
+  symbol text,
+  direction text,
+  dollars numeric,
+  qty numeric,
+  price numeric,
+  stop_pct numeric,
+  target_pct numeric,
+  hold text,
+  reason text,
+  report text,
+  guard text,
+  expires_at timestamptz,
+  agent_run bigint,
+  note text,
+  decided_at timestamptz,
+  result jsonb
+);
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);
@@ -214,3 +237,4 @@ alter table daytrade_prizes enable row level security;
 alter table daytrade_lessons enable row level security;
 alter table agent_runs enable row level security;
 alter table agent_journal enable row level security;
+alter table agent_proposals enable row level security;

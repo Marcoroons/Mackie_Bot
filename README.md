@@ -69,7 +69,13 @@ By default Claude makes the trading decisions (Settings > Who trades: Claude, Sh
 
 Claude sizes each trade itself, inside a safety net in `mackie/risk.py` (`AgentGuard`) that it can't change: a cap per position, a cap on the loss per trade at the stop, a cap on total invested (100% by default; up to 200% uses margin), a daily trade limit, the daily loss and drawdown stops, no stocks under $5, and shorts only when easy to borrow. A daily spend cap (`AGENT_DAILY_SPEND`, $5 by default) stops Claude calling the API once it has cost that much today. All of these are on the Settings page. The Claude page shows its plan, every decision with its reasons, open positions, lessons and the cost.
 
-After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs` and `agent_journal` tables and a `details` column on `orders`.
+**You approve each trade (default).** With Settings > Claude's trades on "Ask me first", Claude doesn't trade on its own. It sends you each new trade with a full report: the strategy, why now, what it expects, what you'd lose at the stop, and when it would exit early. The trade waits on the Claude page until you approve or decline it, and you can add a note that Claude reads at its next check. Proposals expire after 30 minutes (`PROPOSAL_MINUTES`), because prices move, and day trades expire at 15:40 ET. Approving re-checks the safety net at the current price before trading. Closing a trade and the automatic stops never wait for approval. Switch to "On its own" to let Claude trade without asking.
+
+**Instructions for Claude.** The box on the Claude page ("stay out of Tesla", "be careful this week") is read at every check. Claude follows it unless it would break the safety net.
+
+**On your phone.** Open the Vercel address in Safari or Chrome and choose Add to Home Screen. Mackie then opens like an app, straight to the Claude page. For alerts when a trade is waiting for you, install the free [ntfy](https://ntfy.sh) app and subscribe to a long random topic name. Then add `NTFY_TOPIC` (that name) and `APP_URL` (your Vercel address) on Railway. Alerts never include trade details, only that something is waiting.
+
+After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs`, `agent_journal` and `agent_proposals` tables and a `details` column on `orders`.
 
 ## Dashboard pages
 

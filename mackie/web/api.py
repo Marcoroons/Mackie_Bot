@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ..config import EDITABLE, TRADER_MODES, Settings
+from ..config import APPROVAL_MODES, EDITABLE, TRADER_MODES, Settings
 from ..daytrade import engine
 from ..daytrade.book import StrategyBook
 from ..daytrade.coach import Coach, _summary
@@ -50,6 +50,15 @@ class Message(BaseModel):
     text: str
     key: str = "coach"
     strategy_id: int | None = None
+
+
+class Instructions(BaseModel):
+    text: str
+
+
+class Decision(BaseModel):
+    approve: bool
+    note: str = ""
 
 
 class Restore(BaseModel):
@@ -143,7 +152,9 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         live = settings.with_overrides(store)
         h = home(store, live, book, period)
         runs = [r for r in store.recent("agent_runs", limit=10) if r.get("status") == "ok" and r.get("summary")]
-        h["trader"] = {"mode": live.trader_mode, "share": live.claude_share,
+        from ..agent.trader import pending_proposals
+
+        h["trader"] = {"mode": live.trader_mode, "share": live.claude_share, "waiting": len(pending_proposals(store)),
                        "last": runs[0] and {"ts": str(runs[0]["ts"]), "kind": runs[0]["kind"], "summary": runs[0]["summary"]}
                        if runs else None}
         return h
@@ -294,6 +305,25 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
     def get_claude():
         return claude_page(store, settings.with_overrides(store), broker)
 
+    @app.put("/api/claude/instructions", dependencies=guard)
+    def put_instructions(body: Instructions):
+        saved = {"text": body.text.strip()[:4000], "updated_at": now().isoformat()}
+        store.set_state("claude_instructions", saved)
+        return saved
+
+    @app.post("/api/claude/proposals/{proposal_id}", dependencies=guard)
+    def decide(proposal_id: int, body: Decision):
+        if broker is None:
+            raise HTTPException(400, "Add the Alpaca keys on Railway first.")
+        from ..agent.trader import ClaudeTrader
+
+        out = ClaudeTrader(settings.with_overrides(store), broker, store, client=object()).decide(
+            proposal_id, body.approve, body.note)
+        if not out["ok"]:
+            why = out.get("why") or (out.get("result") or {}).get("why") or "it couldn't be placed"
+            raise HTTPException(409, f"Not traded: {why}.")
+        return out
+
     @app.post("/api/claude/check", dependencies=guard)
     def claude_check():
         live = settings.with_overrides(store)
@@ -313,6 +343,7 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         state = store.get_state("worker")
         beat = state.get("heartbeat")
         return {"values": {k: getattr(live, k) for k in EDITABLE}, "modes": TRADER_MODES,
+                "approval_modes": APPROVAL_MODES,
                 "limits": {k: {"label": v[0], "low": v[1], "high": v[2]} for k, v in EDITABLE.items()},
                 "paper": settings.alpaca_paper, "allocations": {"intraday": live.alloc_intraday,
                                                                 "weekly": live.alloc_weekly, "news": live.alloc_news},
@@ -324,6 +355,8 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             return "on" if v else "off"
         if k == "trader_mode":
             return TRADER_MODES.get(v, v)
+        if k == "approval_mode":
+            return APPROVAL_MODES.get(v, v)
         if k == "agent_daily_spend":
             return f"${v:g}"
         if k == "max_trades_per_day":
@@ -343,6 +376,9 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             elif k == "trader_mode":
                 if v not in TRADER_MODES:
                     raise HTTPException(422, f"Who trades must be one of {', '.join(TRADER_MODES)}.")
+            elif k == "approval_mode":
+                if v not in APPROVAL_MODES:
+                    raise HTTPException(422, f"Claude's trades must be one of {', '.join(APPROVAL_MODES)}.")
             else:
                 v = float(v)
                 if not low <= v <= high:
