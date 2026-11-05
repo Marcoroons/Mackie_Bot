@@ -132,10 +132,27 @@ def test_instructions_and_approving_a_trade(setup):
                                      "dollars": 5000, "stop_pct": 2, "target_pct": 4, "hold": "swing",
                                      "reason": "trend", "report": "full report", "expires_at": now() + timedelta(minutes=20)})
     c = client.get("/api/claude").json()
-    assert c["approval_mode"] == "ask" and c["instructions"]["text"] == "No Tesla."
+    assert c["approval_mode"] == "auto" and c["instructions"]["text"] == "No Tesla."
     pid = c["proposals"][0]["id"]
     assert client.get("/api/home").json()["trader"]["waiting"] == 1
     r = client.post(f"/api/claude/proposals/{pid}", json={"approve": True, "note": "go"}).json()
     assert r["status"] == "approved" and r["result"]["qty"] == 50
     assert client.post(f"/api/claude/proposals/{pid}", json={"approve": False}).status_code == 409
-    assert client.put("/api/settings", json={"approval_mode": "auto"}).json()["values"]["approval_mode"] == "auto"
+    assert client.put("/api/settings", json={"approval_mode": "ask"}).json()["values"]["approval_mode"] == "ask"
+
+
+def test_desk_chat_and_playbook(setup):
+    client, store, fake = setup
+    fake.script[:] = [[tool("save_strategy", {"name": "Gap fade", "rules": "Fade 3% gaps on no news.", "hold": "day",
+                                              "why": "Gaps without news often fill."})],
+                      [text("Saved Gap fade.")]]
+    job = client.post("/api/desk", json={"text": "Let's fade gaps"}).json()["job"]
+    assert wait(client, job)["result"]["reply"] == "Saved Gap fade."
+    d = client.get("/api/desk").json()
+    assert [m["role"] for m in d["messages"]] == ["user", "assistant"] and d["playbook"][0]["status"] == "active"
+    assert client.get("/api/claude").json()["playbook"][0]["name"] == "Gap fade"
+    assert client.post("/api/playbook/1", json={"status": "paused"}).json()["status"] == "paused"
+    assert client.post("/api/playbook/7", json={"status": "paused"}).status_code == 404
+    assert client.post("/api/playbook/1", json={"status": "gone"}).status_code == 422
+    assert client.post("/api/desk/reset").json()["ok"] and client.get("/api/desk").json()["messages"] == []
+    assert "telegram" in client.get("/api/settings").json()["connections"]

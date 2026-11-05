@@ -1,14 +1,20 @@
-"""Phone alerts through ntfy (https://ntfy.sh): free, no account, an app for iPhone and Android.
+"""Tell marco something happened: on Telegram when it's connected (full details, it's his private chat), otherwise
+through ntfy (https://ntfy.sh) when NTFY_TOPIC is set.
 
-Set NTFY_TOPIC on Railway to a long random name and subscribe to the same name in the ntfy app. Anyone who knows the
-topic name can read its alerts, so the alerts only say that something is waiting and link to the app, never the details.
-APP_URL (your Vercel address) makes tapping an alert open the right page.
+ntfy topics are readable by anyone who knows the name, so ntfy alerts only say that something happened and link to the
+app, never the details. APP_URL (your Vercel address) makes tapping an alert open the right page.
 """
 import os
 import urllib.request
 
 
-def notify(title, message, page="claude"):
+def notify(title, message, page="claude", detail=None, buttons=None, store=None):
+    """title/message: the short, detail-free version. detail: the full text for Telegram. buttons: Telegram only."""
+    if store is not None:
+        from .telegram import send
+
+        if send(store, f"{title}\n\n{detail or message}", buttons):
+            return True
     topic = os.environ.get("NTFY_TOPIC")
     if not topic:
         return False

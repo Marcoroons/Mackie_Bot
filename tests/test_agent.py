@@ -91,22 +91,23 @@ def test_review_cannot_trade_and_code_bots_step_aside():
 
 def test_ask_mode_waits_for_marco(monkeypatch):
     sent = []
-    monkeypatch.setattr(trader, "notify", lambda title, msg: sent.append(title))
+    monkeypatch.setattr(trader, "notify", lambda title, msg, **kw: sent.append((title, kw.get("buttons"))))
     store, broker = MemoryStore(verbose=False), FakeBroker(closes=closes())
     store.set_state("claude_instructions", {"text": "No shorts this week."})
     trade = {"symbol": "NVDA", "direction": "long", "dollars": 10_000, "stop_pct": 2, "target_pct": 5,
              "hold": "swing", "reason": "trend", "report": "## Plan\nBuy the trend."}
     fake = FakeClaude([[tool("place_trade", trade)], [tool("place_trade", trade, 2)], [text("Asked marco.")]])
-    t = trader.ClaudeTrader(settings(), broker, store, fake)
+    t = trader.ClaudeTrader(settings(approval_mode="ask"), broker, store, fake)
     r = t.run("check")
     assert '"marcos_instructions": "No shorts this week."' in fake.requests[0]["messages"][0]["content"][0]["text"]
     assert r["actions"][0]["result"]["sent_for_approval"] and "already waiting" in r["actions"][1]["result"]["why"]
-    assert not broker.orders and sent == ["Claude has a trade for you"]
     p = trader.pending_proposals(store)[0]
+    assert not broker.orders and sent == [("Claude has a trade for you",
+                                           [[("Approve", f"approve:{p['id']}"), ("Decline", f"decline:{p['id']}")]])]
     assert p["qty"] == 100 and p["report"].startswith("## Plan")
 
     assert t.decide(p["id"], approve=True)["status"] == "approved"
-    assert broker.orders == [("bracket", "NVDA", "buy", 100, 98.0, 105.0)]
+    assert broker.orders == [("bracket", "NVDA", "buy", 100, 98.0, 105.0)] and len(sent) == 1  # no second alert
     assert t.decide(p["id"], approve=True)["why"] == "already approved"
 
     store.insert("agent_proposals", {"ts": trader.now(), "status": "pending", "symbol": "AMD",

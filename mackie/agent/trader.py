@@ -49,9 +49,13 @@ under $5, shorts only if easy to borrow. Closing a position is always allowed. Y
 Data: latest prices are real time (IEX); daily history ends about 16 minutes ago; news is Benzinga via Alpaca. Each
 check costs real money in API calls, so look up what you need for a decision, not everything.
 
-marco can steer you two ways, both shown in <context>:
+marco can steer you three ways, all shown in <context>:
+- playbook: strategies you and marco agreed on in your desk chat. Run every active one at each check, at the same
+  time, alongside your own judgement: when a strategy's setup is there, trade it by its rules and pass its name as
+  place_trade's strategy. When none fits, your own trades are fine too (leave strategy empty).
 - marcos_instructions: standing instructions he typed in the app. Follow them unless they would break the safety net.
-- Approvals: when approval_mode is "ask", place_trade doesn't trade. It sends marco a proposal with your full report,
+- Approvals: approval_mode is normally "auto": place_trade trades at once and marco gets your report on his phone.
+  When approval_mode is "ask", place_trade doesn't trade. It sends marco a proposal with your full report,
   and he approves or declines it in the app (it expires if he doesn't answer in time). waiting_for_marco lists open
   proposals; marcos_answers shows what he decided and any note, so learn from his declines. Don't re-propose a trade
   he declined unless something important changed, and say what.
@@ -93,7 +97,8 @@ TOOLS = [
          "target_pct": {"type": "number", "description": "Target distance from entry in percent."},
          "hold": {"type": "string", "enum": ["day", "swing"]},
          "reason": {"type": "string", "description": "For marco: why, and what would prove you wrong."},
-         "report": {"type": "string", "description": "Full report for marco to approve: the strategy, why now, what "
+         "strategy": {"type": "string", "description": "The playbook strategy's name, if this trade comes from one."},
+         "report": {"type": "string", "description": "Full report for marco: the strategy, why now, what "
                     "you expect and when, the dollars lost if the stop is hit, and what would make you exit early. "
                     "A few short paragraphs; markdown is fine."}},
          "required": ["symbol", "direction", "dollars", "stop_pct", "target_pct", "hold", "reason", "report"]}},
@@ -181,6 +186,8 @@ class ClaudeTrader:
             "your_recent_trades": trades,
             "spent_on_claude_today": f"${spent_today(self.store):.2f} of ${self.s.agent_daily_spend:.2f}",
             "approval_mode": self.s.approval_mode,
+            "playbook": [{k: p.get(k) for k in ("id", "name", "rules", "symbols", "hold", "why")}
+                         for p in active_playbook(self.store)],
             "marcos_instructions": (self.store.get_state("claude_instructions") or {}).get("text") or "none",
             "waiting_for_marco": [{k: p.get(k) for k in ("id", "symbol", "direction", "dollars", "hold", "reason",
                                                           "expires_at")} for p in pending_proposals(self.store)],
@@ -254,8 +261,14 @@ class ClaudeTrader:
             "hold": a["hold"], "reason": a["reason"][:1000], "report": (a.get("report") or a["reason"])[:6000],
             "guard": why, "expires_at": expires, "agent_run": run_id})
         guard.trades_today += 1
+        pid = row and row.get("id")
         notify("Claude has a trade for you", f"Claude wants your OK on a trade. It expires at "
-               f"{expires.astimezone(ET):%H:%M} ET. Tap to review.")
+               f"{expires.astimezone(ET):%H:%M} ET. Tap to review.",
+               detail=f"{a['direction'].title()} {qty:g} {symbol} at about ${price:,.2f} ({a['hold']} trade), "
+                      f"stop {a['stop_pct']}%, target {a['target_pct']}%. Expires {expires.astimezone(ET):%H:%M} ET."
+                      f"\n\n{a.get('report') or a['reason']}",
+               buttons=[[("Approve", f"approve:{pid}"), ("Decline", f"decline:{pid}")]] if pid else None,
+               store=self.store)
         return {"done": False, "sent_for_approval": True, "proposal_id": row and row.get("id"), "preview": why,
                 "expires_at_et": expires.astimezone(ET).strftime("%H:%M")}
 
@@ -276,13 +289,13 @@ class ClaudeTrader:
         guard = self._guard(account, positions)
         guard.trades_today = max(0, guard.trades_today)
         a = {k: p[k] for k in ("symbol", "direction", "dollars", "stop_pct", "target_pct", "hold", "reason")}
-        result = self._place(a, guard, p.get("agent_run"))
+        result = self._place(a, guard, p.get("agent_run"), tell=False)
         status = "approved" if result.get("done") else "failed"
         self.store.update("agent_proposals", {"id": proposal_id}, {"status": status, "note": note[:500],
                                                                   "decided_at": now(), "result": result})
         return {"ok": result.get("done", False), "status": status, "result": result}
 
-    def _place(self, a, guard, run_id):
+    def _place(self, a, guard, run_id, tell=True):
         symbol, direction = a["symbol"].upper(), a["direction"]
         stop_pct, target_pct = float(a["stop_pct"]) / 100, float(a["target_pct"]) / 100
         if not 0.005 <= target_pct <= 0.5:
@@ -292,7 +305,8 @@ class ClaudeTrader:
         row = {"bot": "claude", "symbol": symbol, "side": "buy" if direction == "long" else "sell_short",
                "submitted_at": now(), "reason": a["reason"][:1000],
                "details": {"direction": direction, "dollars_asked": a["dollars"], "stop_pct": a["stop_pct"],
-                           "target_pct": a["target_pct"], "hold": a["hold"], "guard": why, "agent_run": run_id}}
+                           "target_pct": a["target_pct"], "hold": a["hold"], "guard": why, "agent_run": run_id,
+                           "strategy": a.get("strategy") or None}}
         if not ok:
             self.store.insert("orders", {**row, "status": "rejected_by_risk"})
             return {"done": False, "why": why}
@@ -309,6 +323,12 @@ class ClaudeTrader:
         self.store.set_state("claude", state)
         guard.trades_today += 1
         guard.positions[symbol] = {"market_value": sign * qty * price}
+        if tell:
+            label = f" ({a['strategy']})" if a.get("strategy") else ""
+            notify(f"Claude opened a trade{label}", "Claude opened a new trade. Tap to see it.",
+                   detail=f"{'Bought' if direction == 'long' else 'Shorted'} {qty:g} {symbol} at about ${price:,.2f} "
+                          f"({a['hold']} trade). Stop ${stop:,.2f}, target ${target:,.2f}."
+                          f"\n\n{a.get('report') or a['reason']}", store=self.store)
         return {"done": True, "qty": qty, "price": price, "stop": round(stop, 2), "target": round(target, 2), "note": why}
 
     def close(self, symbol, reason, run_id=None):
@@ -321,6 +341,7 @@ class ClaudeTrader:
         state = self.store.get_state("claude")
         state.get("positions", {}).pop(symbol, None)
         self.store.set_state("claude", state)
+        notify(f"Claude closed {symbol}", "Claude closed a trade. Tap to see it.", detail=reason, store=self.store)
         return {"done": True, "order_status": order.get("status")}
 
     def _call(self, name, a, guard, run_id, kind):
@@ -424,6 +445,12 @@ def proposals(store, limit=100):
     return rows
 
 
+def active_playbook(store):
+    from .desk import active
+
+    return active(store)
+
+
 def pending_proposals(store):
     return [p for p in proposals(store) if p.get("status") == "pending"]
 
@@ -478,5 +505,6 @@ def run_due(settings, broker, store, client=None, t=None):
     store.set_state("claude", state)  # saved first, so a crash can't make it retry every minute
     result = ClaudeTrader(settings, broker, store, client).run(kind)
     if kind == "review" and result.get("status") == "ok":
-        notify("Claude's day is reviewed", "Claude reviewed today's trading. Tap to read it.")
+        notify("Claude's day is reviewed", "Claude reviewed today's trading. Tap to read it.",
+               detail=result.get("summary"), store=store)
     return {**result, "closed": closed}

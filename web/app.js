@@ -481,8 +481,19 @@ function actionHtml(a) {
   if (a.tool === "write_journal") return `<div class="toggle-row"><span class="tag">${esc(cap(i.kind))}</span><div class="f desc">${esc(i.text)}</div></div>`;
   return `<div class="toggle-row"><span class="tag a">!</span><div class="f desc">${esc(a.tool)}: ${esc(r.error || "")}</div></div>`;
 }
+const deskLog = msgs => msgs.length ? msgs.map(m => m.role === "user" ? `<div class="msg me"><div class="bubble">${esc(m.text.replace(/^\(from telegram\) /, ""))}</div></div>`
+  : `<div class="msg"><div class="av">C</div><div class="bubble">${md(m.text)}</div></div>`).join("")
+  : `<div class="empty">Talk to Claude like a trading partner: suggest a strategy, ask what it's doing, or tell it to stay out of something. Strategies you agree on go in the playbook and run at every check.</div>`;
+const STATUS_PILL = {active: ["g", "Running"], paused: ["a", "Paused"], retired: ["m", "Retired"]};
+const playHtml = s => `<div class="version" style="flex-direction:column;gap:6px" data-play="${s.id}">
+    <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(s.name)}</b><span class="pill ${STATUS_PILL[s.status][0]}">${STATUS_PILL[s.status][1]}</span></div>
+    <div class="desc">${esc(s.rules)}</div>
+    <div class="hint">${esc(cap(s.hold))} trades${s.symbols?.length ? ` · ${esc(s.symbols.join(", "))}` : ""} · ${esc(s.why)}</div>
+    <div style="display:flex;gap:8px">${s.status === "active" ? `<button class="btn" data-play-status="paused">Pause</button>` : `<button class="btn" data-play-status="active">Run it</button>`}
+      ${s.status !== "retired" ? `<button class="btn" data-play-status="retired">Retire</button>` : ""}</div></div>`;
 async function renderClaude() {
-  const c = await api("/claude");
+  const [c, desk] = await Promise.all([api("/claude"), api("/desk").catch(() => ({messages: [], playbook: []}))]);
+  const book = desk.playbook.filter(s => s.status !== "retired").concat(desk.playbook.filter(s => s.status === "retired").slice(-3));
   const mode = c.configured ? {claude: "Trades the whole account", share: "Trades 60% of the account", code: "Off: only the code bots trade"}[c.mode] : "Off: add ANTHROPIC_API_KEY on Railway";
   const on = c.configured && c.share > 0;
   const plan = c.plan || c.last_plan;
@@ -506,10 +517,14 @@ async function renderClaude() {
       <div style="display:flex;gap:8px"><button class="btn primary" data-approve="1">Approve and trade</button><button class="btn" data-approve="0">Decline</button></div></div>`;
   const ins = c.instructions || {};
   const approvalNote = c.approval_mode === "ask" ? "Claude asks you before every new trade. Closing a trade and the automatic stops don't wait for you."
-    : "Claude trades on its own. You can make it ask first in Settings > Claude's trades.";
+    : "Claude trades as soon as it sees a setup and sends you each trade with its report. You can make it ask first in Settings > Claude's trades.";
   $("#claude-body").innerHTML = `<div class="row">
     <div class="col" style="flex:1;min-width:0;gap:16px">
       ${waiting.length ? `<div class="card waiting"><h3>Waiting for you</h3><div class="m" style="font-size:13px">Claude wants to make ${waiting.length === 1 ? "this trade" : "these trades"}. Nothing happens until you approve.</div>${waiting.map(proposalHtml).join("")}</div>` : ""}
+      <div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">Talk to Claude ${info("The same conversation as on Telegram. Claude can look up prices and news, save strategies to the playbook, update its instructions and run a check now. It doesn't place trades from the chat.")}</h3>
+          ${desk.messages.length ? `<button class="btn" id="desk-reset">New conversation</button>` : ""}</div>
+        <div class="chat" id="desk-log" style="max-height:420px;overflow-y:auto;margin:8px 0">${deskLog(desk.messages)}</div>
+        <div style="display:flex;gap:8px;align-items:flex-end"><textarea id="desk-input" class="field-text" rows="2" style="flex:1" placeholder="e.g. Let's try opening range breakouts on NVDA and AMD, small size."></textarea><button class="btn primary" id="desk-send">Send</button></div></div>
       <div class="card claude"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${c.plan || !plan ? "Today's plan" : "Latest plan"}</h3>${plan ? `<span class="m" style="font-size:12px">${when(plan.ts)}</span>` : ""}</div>
         ${plan ? `<div class="bubble plain">${md(plan.text)}</div>` : `<div class="empty">Claude writes a plan at its first check after the market opens.</div>`}</div>
       <div class="card"><h3 style="margin-bottom:4px">Decisions ${info("Every time Claude looks at the market it records what it did and why, including checks where it decided to do nothing.")}</h3>
@@ -523,6 +538,8 @@ async function renderClaude() {
       </div>
     </div>
     <div class="col side">
+      <div class="card"><h3 style="margin-bottom:4px">Playbook ${info("Strategies you agreed on with Claude. It runs every one marked Running at each check, at the same time, and tags each trade with the strategy it came from.")}</h3>
+        ${book.length ? book.map(playHtml).join("") : `<div class="empty">No strategies yet. Agree on one with Claude in the chat and it shows up here.</div>`}</div>
       <div class="card set"><h3>Instructions for Claude ${info("Claude reads this at every check and follows it, as long as it fits inside the safety net.")}</h3>
         <textarea id="instructions" class="field-text" placeholder="e.g. Stay out of Tesla. Be careful this week, the Fed meets on Wednesday.">${esc(ins.text || "")}</textarea>
         <div style="display:flex;align-items:center;gap:8px"><button class="btn primary" id="save-instructions">Save</button><span class="m" style="font-size:12px">${ins.updated_at ? `Saved ${when(ins.updated_at)}` : ""}</span></div>
@@ -550,6 +567,14 @@ $("#claude-body").addEventListener("click", async e => {
     try { await api("/claude/instructions", {method: "PUT", body: {text: $("#instructions").value}}); toast("Saved. Claude reads it at its next check."); renderClaude(); }
     catch (err) { toast(err.message); }
   }
+  if (e.target.id === "desk-send") return deskSend();
+  if (e.target.id === "desk-reset") { await api("/desk/reset", {method: "POST"}); return renderClaude(); }
+  const ps = e.target.closest("[data-play-status]");
+  if (ps) {
+    try { await api(`/playbook/${ps.closest("[data-play]").dataset.play}`, {method: "POST", body: {status: ps.dataset.playStatus}}); toast({active: "Claude runs it from the next check.", paused: "Paused.", retired: "Retired."}[ps.dataset.playStatus]); }
+    catch (err) { toast(err.message); }
+    return renderClaude();
+  }
   const b = e.target.closest("[data-approve]");
   if (!b) return;
   const card = b.closest(".proposal"), approve = b.dataset.approve === "1";
@@ -560,6 +585,17 @@ $("#claude-body").addEventListener("click", async e => {
   } catch (err) { toast(err.message); }
   renderClaude();
 });
+async function deskSend() {
+  const input = $("#desk-input"), text = input.value.trim(), log = $("#desk-log");
+  if (!text) return;
+  input.value = ""; $("#desk-send").disabled = true;
+  if (log.querySelector(".empty")) log.innerHTML = "";
+  log.insertAdjacentHTML("beforeend", `<div class="msg me"><div class="bubble">${esc(text)}</div></div><div class="progress" id="desk-working"><div class="bar"><i></i></div><div>Claude is thinking...</div></div>`);
+  log.scrollTop = log.scrollHeight;
+  try { await waitJob((await api("/desk", {method: "POST", body: {text}})).job); await renderClaude(); const l = $("#desk-log"); if (l) l.scrollTop = l.scrollHeight; }
+  catch (err) { toast(err.message); $("#desk-working")?.remove(); input.value = text; $("#desk-send").disabled = false; }
+}
+$("#claude-body").addEventListener("keydown", e => { if (e.target.id === "desk-input" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); deskSend(); } });
 $("#claude-check").onclick = async () => {
   const b = $("#claude-check"); b.disabled = true; b.textContent = "Claude is checking...";
   try { const r = await waitJob((await api("/claude/check", {method: "POST"})).job); toast(r.status === "ok" ? "Claude finished its check." : `Claude: ${r.summary}`); renderClaude(); }
@@ -583,7 +619,7 @@ async function renderSettings() {
       <input type="range" name="${k}" min="${l.low}" max="${l.high}" step="${step}" value="${v}"><div class="hint">${esc(tips[k])}</div></div>`; };
   const risk = pctKeys.map(k => slider(k, k === "max_exposure" ? 0.05 : 0.0005)).join("");
   const modes = Object.entries(s.modes).map(([k, label]) => `<button data-mode="${k}" class="${s.values.trader_mode === k ? "on" : ""}" title="${esc(label)}">${{claude: "Claude", share: "Share", code: "Code bots"}[k]}</button>`).join("");
-  const conn = Object.entries({alpaca: "Alpaca", supabase: "Supabase", claude: "Claude"}).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
+  const conn = Object.entries({alpaca: "Alpaca", supabase: "Supabase", claude: "Claude", telegram: "Telegram"}).filter(([k]) => s.connections[k]).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
       <span class="pill ${s.connections[k].ok ? "g" : "r"}">${s.connections[k].ok ? "Connected" : "Not connected"}</span></div>`).join("");
   const beat = s.worker.heartbeat ? new Date(s.worker.heartbeat) : null, alive = beat && Date.now() - beat < 5 * 60e3;
   $("#mode").innerHTML = s.paper ? "<b>Paper trading</b>Practice money only. No real trades." : "<b>Real money</b>The bots trade a live account.";

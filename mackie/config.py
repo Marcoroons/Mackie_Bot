@@ -66,7 +66,7 @@ class Settings:
 
     # Claude as the trader (mackie/agent): who trades, how often it checks, and the safety net it can't change
     trader_mode: str = field(default_factory=lambda: _env("TRADER_MODE", "claude"))
-    approval_mode: str = field(default_factory=lambda: _env("APPROVAL_MODE", "ask"))  # ask = you approve each trade
+    approval_mode: str = field(default_factory=lambda: _env("APPROVAL_MODE", "auto"))  # ask = you approve each trade
     proposal_minutes: int = field(default_factory=lambda: int(_env("PROPOSAL_MINUTES", 30)))
     agent_every_minutes: int = field(default_factory=lambda: int(_env("AGENT_EVERY_MINUTES", 20)))
     agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
