@@ -279,3 +279,37 @@ def test_failed_strategies_are_kept_and_near_misses_get_optimised(monkeypatch):
     from mackie.web.views import _factory
     page = _factory(store, settings())
     assert page["improved_versions"] == 3 and page["near_misses"] >= 0
+
+
+def test_daily_report_covers_both_desks_once_a_day(monkeypatch):
+    from mackie import report
+
+    sent = []
+    monkeypatch.setattr("mackie.notify.notify", lambda title, msg, **kw: sent.append((title, kw.get("detail"))))
+    store, crypto = MemoryStore(verbose=False), FakeCrypto()
+    t = crypto_desk.now()
+    store.insert("equity_snapshots", {"ts": t - timedelta(hours=25), "equity": 100_000, "spy_price": 500.0})
+    store.insert("equity_snapshots", {"ts": t - timedelta(minutes=5), "equity": 101_000, "spy_price": 505.0})
+    store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude-crypto", "symbol": "ETH/USD",
+                            "side": "buy", "reason": "range breakout"})
+    store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude", "symbol": "TSLA",
+                            "side": "buy", "status": "rejected_by_risk"})
+    store.insert("agent_journal", {"ts": t - timedelta(hours=10), "kind": "review", "desk": "stocks",
+                                   "text": "Good day: NVDA pullback worked."})
+    store.insert("agent_runs", {"ts": t - timedelta(hours=1), "kind": "check", "desk": "crypto", "cost": 0.5})
+    store.set_state(factory.STATE, {"last": {"ts": t.isoformat(), "tested": 97, "improved": 12, "cost": 0.4}})
+
+    text = report.send_due(store, settings(), crypto, hour=0)
+    assert "Stocks desk: $101,000, +1.00% in the last day (SPY +1.00%)" in text
+    assert "Crypto desk: $100,000, the change is tracked from the next report" in text
+    assert "Trades (1):\n- crypto: buy ETH/USD (range breakout)" in text and "TSLA" not in text
+    assert "Stocks review: Good day" in text and "97 strategies tested, 12 of them improved" in text
+    assert "Claude spend: $0.90 (stocks $0.00, crypto $0.50, research $0.40)" in text
+    assert sent and sent[0][0].startswith("Daily report") and "Stocks desk" in sent[0][1]
+    assert report.send_due(store, settings(), crypto, hour=0) is None  # once a day
+    assert store.recent("agent_journal")[0]["kind"] == "report"
+
+    crypto.acct["equity"] = 102_000.0
+    crypto.prices["BTC/USD"] = 63_000.0
+    text, _ = report.build(store, settings(), crypto)
+    assert "Crypto desk: $102,000, +2.00% since the last report (BTC +5.00%)" in text

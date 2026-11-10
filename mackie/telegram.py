@@ -13,7 +13,7 @@ import urllib.request
 
 API = "https://api.telegram.org"
 HELP = ("Talk to me like a trading partner: ask what I'm doing, suggest a strategy, or tell me to stay out of "
-        "something.\n\n/status: account, positions and today's activity\n/pause: stop new trades\n"
+        "something.\n\n/status: account, positions and today's activity\n/report: the latest daily report\n/pause: stop new trades\n"
         "/resume: allow new trades again\n/check: look at the market now\n/new: start a fresh conversation")
 
 
@@ -93,6 +93,9 @@ class Bot:
             return self.reply(cid, "Trading is back on." if on else "Paused: no new trades. Open trades keep their stops.")
         if text == "/status":
             return self.reply(cid, self.status())
+        if text == "/report":
+            last = next((j for j in self.store.recent("agent_journal", limit=300) if j.get("kind") == "report"), None)
+            return self.reply(cid, last["text"] if last else "No report yet. The first one arrives tomorrow morning.")
         if text == "/new":
             from .agent.desk import Desk
 

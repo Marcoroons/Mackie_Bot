@@ -11,6 +11,7 @@
 - Once a night (after RESEARCH_HOUR_UTC, default 6): tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
   strategies and precomputes the dashboards. When the batch is done (usually within the hour) the worker
   backtests every strategy in it (mackie/research/factory.py).
+- Once a day (after REPORT_HOUR_UTC, default 12): the daily report on Telegram and the Claude page (mackie/report.py).
 - Every loop writes a heartbeat, so GitHub's scheduled runs stand down while the worker is alive.
 """
 import os
@@ -102,6 +103,13 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
                 ran.append("research")
         except Exception:
             print(f"research collect failed\n{traceback.format_exc(limit=3)}")
+    try:
+        from .report import send_due
+
+        if send_due(store, live, crypto, int(os.environ.get("REPORT_HOUR_UTC", "12")), t):
+            ran.append("report")
+    except Exception:
+        print(f"daily report failed\n{traceback.format_exc(limit=3)}")
     hour = int(os.environ.get("RESEARCH_HOUR_UTC", "6"))
     today = t.date().isoformat()
     if t.hour >= hour and state.get("last_nightly") != today:

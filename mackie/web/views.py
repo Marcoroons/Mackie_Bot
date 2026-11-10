@@ -229,6 +229,7 @@ def claude_page(store, s, broker=None, crypto=None):
                   "desk": r.get("desk") or "stocks"} for r in runs],
         "crypto": _crypto_desk(store, s, crypto),
         "research": _factory(store, s),
+        "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
         "spend": {"today": spent_today(store), "cap": s.agent_daily_spend + (s.crypto_daily_spend if s.crypto_on else 0),

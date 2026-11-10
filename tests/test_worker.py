@@ -16,7 +16,7 @@ def test_step_ticks_when_open_snapshots_when_closed_and_runs_nightly_once(monkey
     monkeypatch.setattr(worker, "nightly", lambda *a, **k: calls.append("nightly"))
     s, store, state = Settings(), MemoryStore(verbose=False), {}
     t = datetime(2026, 10, 20, 14, 0, tzinfo=timezone.utc)
-    assert worker.step(s, FakeBroker(is_open=True), store, None, state, clock=t) == ["tick", "nightly"]
+    assert worker.step(s, FakeBroker(is_open=True), store, None, state, clock=t) == ["tick", "report", "nightly"]
     assert worker.step(s, FakeBroker(is_open=True), store, None, state, clock=t + timedelta(minutes=1)) == ["tick"]
     closed = FakeBroker(is_open=False)
     assert worker.step(s, closed, store, None, state, clock=t + timedelta(hours=8)) == ["snapshot"]

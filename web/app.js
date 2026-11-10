@@ -482,6 +482,12 @@ function cryptoCard(k) {
     ${k.positions.length ? k.positions.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${num(p.qty, 4)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
         <div class="desc">${esc(p.reason || "Not opened by Claude.")}${p.stop ? ` Stop ${money(p.stop)}, target ${money(p.target)}.` : ""}</div></div>`).join("") : `<div class="empty">Nothing open.</div>`}</div>`;
 }
+function reportCard(r) {
+  if (!r) return `<div class="card"><h3 style="margin-bottom:4px">Daily report</h3><div class="empty">The first report arrives tomorrow morning, here and on Telegram.</div></div>`;
+  const [title, ...rest] = r.text.split("\n");
+  return `<div class="card"><h3 style="margin-bottom:4px">${esc(title)} ${info("Every morning: both desks against SPY and BTC, the trades, each desk's review, last night's research and what Claude cost. Also sent to Telegram (send /report to get it again).")}</h3>
+    <div class="desc" style="white-space:pre-wrap">${esc(rest.join("\n").trim())}</div></div>`;
+}
 function researchCard(r) {
   const last = r.last;
   return `<div class="card"><h3 style="margin-bottom:4px">Research factory ${info("Each night Claude designs strategies in one half-price batch and the code backtests every one on history since 1995. Claude designs them from fixed building blocks (trend, momentum, mean reversion, breakouts, a market filter, sizing), guided by everything tested so far. A strategy is promoted only if it beats SPY on data it wasn't built on, still looks real after counting every strategy tried, survives its settings being nudged 20%, and then beats SPY on the locked 2020+ data. Promoted strategies join the stocks desk's playbook.")}</h3>
@@ -557,6 +563,7 @@ async function renderClaude() {
       </div>
     </div>
     <div class="col side">
+      ${reportCard(c.report)}
       <div class="card"><h3 style="margin-bottom:4px">Playbook ${info("Strategies you agreed on with Claude. It runs every one marked Running at each check, at the same time, and tags each trade with the strategy it came from.")}</h3>
         ${book.length ? book.map(playHtml).join("") : `<div class="empty">No strategies yet. Agree on one with Claude in the chat and it shows up here.</div>`}</div>
       <div class="card set"><h3>Instructions for Claude ${info("Claude reads this at every check and follows it, as long as it fits inside the safety net.")}</h3>
