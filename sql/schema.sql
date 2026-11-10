@@ -213,6 +213,12 @@ create table if not exists agent_proposals (
   result jsonb
 );
 
+-- Desks (stocks, crypto) and the research factory's batches. Safe to rerun.
+alter table agent_runs add column if not exists desk text default 'stocks';
+alter table agent_journal add column if not exists desk text default 'stocks';
+alter table research_rounds add column if not exists cost numeric;
+alter table research_rounds add column if not exists batch_id text;
+
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);
 create index if not exists news_scores_ts on news_scores (ts desc);

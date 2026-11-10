@@ -472,6 +472,23 @@ $("#aperiod").onclick = e => { const b = e.target.closest("[data-d]"); if (!b) r
 // Claude (the trader)
 
 const KIND = {open: "Planned the day", check: "Checked the market", review: "Reviewed the day"};
+const runTitle = r => `${r.desk === "crypto" ? "Crypto: " : ""}${KIND[r.kind] || r.kind}`;
+function cryptoCard(k) {
+  if (!k.configured) return `<div class="card"><h3 style="margin-bottom:4px">Crypto desk</h3><div class="empty">Off. Add a second Alpaca paper account's keys on Railway (ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY) to start it.</div></div>`;
+  const a = k.account;
+  return `<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">Crypto desk ${info("Claude trades crypto in its own paper account, around the clock: a plan each day (UTC), a check every hour, and a review of the day before. Long only. The code checks every stop and target each minute.")}</h3><span class="pill ${k.on ? "g" : "a"}">${k.on ? "On" : "Off"}</span></div>
+    ${a ? `<div class="mini"><div><div class="k">Account</div><div class="v">${money(a.equity)}</div></div><div><div class="k">Today</div><div class="v ${tone(a.today_pct)}">${a.today_pct == null ? "-" : `${a.today_pct >= 0 ? "+" : ""}${num(a.today_pct, 2)}%`}</div></div><div><div class="k">Cost today</div><div class="v">$${num(k.spend.today)}</div></div></div>` : k.error ? `<div class="err">Couldn't read the crypto account.</div>` : ""}
+    ${k.plan ? `<div class="bubble plain">${md(k.plan.text)}</div>` : ""}
+    ${k.positions.length ? k.positions.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${num(p.qty, 4)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
+        <div class="desc">${esc(p.reason || "Not opened by Claude.")}${p.stop ? ` Stop ${money(p.stop)}, target ${money(p.target)}.` : ""}</div></div>`).join("") : `<div class="empty">Nothing open.</div>`}</div>`;
+}
+function researchCard(r) {
+  const last = r.last;
+  return `<div class="card"><h3 style="margin-bottom:4px">Research factory ${info("Each night Claude designs strategies in one half-price batch and the code backtests every one on history since 1995. A strategy is promoted only if it beats SPY on data it wasn't built on, still looks real after counting every strategy tried, survives its settings being nudged 20%, and then beats SPY on the locked 2020+ data. Promoted strategies join the stocks desk's playbook.")}</h3>
+    <div class="mini"><div><div class="k">Per night</div><div class="v">${r.per_day}</div></div><div><div class="k">Tested so far</div><div class="v">${r.total_tested}</div></div><div><div class="k">Promoted</div><div class="v g">${r.promoted.length}</div></div></div>
+    <div class="desc" style="margin-top:6px">${r.waiting ? "Tonight's batch is with Claude; the code tests it as soon as it's back." : last ? `Last batch ${when(last.ts)}: ${last.tested} tested, ${last.promoted} promoted, $${num(last.cost)}.` : "The first batch goes out tonight."}</div>
+    ${r.promoted.length ? `<div class="hint" style="margin-top:6px">Promoted: ${esc(r.promoted.map(p => p.name).join(", "))}</div>` : ""}</div>`;
+}
 const when = ts => new Date(ts).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
 function actionHtml(a) {
   const i = a.input || {}, r = a.result || {};
@@ -488,7 +505,7 @@ const STATUS_PILL = {active: ["g", "Running"], paused: ["a", "Paused"], retired:
 const playHtml = s => `<div class="version" style="flex-direction:column;gap:6px" data-play="${s.id}">
     <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(s.name)}</b><span class="pill ${STATUS_PILL[s.status][0]}">${STATUS_PILL[s.status][1]}</span></div>
     <div class="desc">${esc(s.rules)}</div>
-    <div class="hint">${esc(cap(s.hold))} trades${s.symbols?.length ? ` · ${esc(s.symbols.join(", "))}` : ""} · ${esc(s.why)}</div>
+    <div class="hint">${s.desk === "crypto" ? "Crypto desk · " : ""}${s.source === "research" ? "From research · " : ""}${esc(cap(s.hold))} trades${s.symbols?.length ? ` · ${esc(s.symbols.join(", "))}` : ""} · ${esc(s.why)}</div>
     <div style="display:flex;gap:8px">${s.status === "active" ? `<button class="btn" data-play-status="paused">Pause</button>` : `<button class="btn" data-play-status="active">Run it</button>`}
       ${s.status !== "retired" ? `<button class="btn" data-play-status="retired">Retire</button>` : ""}</div></div>`;
 async function renderClaude() {
@@ -529,7 +546,7 @@ async function renderClaude() {
         ${plan ? `<div class="bubble plain">${md(plan.text)}</div>` : `<div class="empty">Claude writes a plan at its first check after the market opens.</div>`}</div>
       <div class="card"><h3 style="margin-bottom:4px">Decisions ${info("Every time Claude looks at the market it records what it did and why, including checks where it decided to do nothing.")}</h3>
         ${runs.length ? runs.map(r => `<div class="version" style="flex-direction:column;gap:8px">
-            <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(KIND[r.kind] || r.kind)}</b>
+            <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(runTitle(r))}</b>
               ${r.status === "ok" ? "" : `<span class="pill r">${esc(cap(r.status))}</span>`}
               <span class="m" style="font-size:12px">${when(r.ts)} · $${num(r.cost)}</span></div>
             ${r.summary ? `<div class="bubble plain">${md(r.summary)}</div>` : ""}
@@ -548,12 +565,14 @@ async function renderClaude() {
         <div class="toggle-row"><div class="f"><b>Approvals</b><div class="desc" style="margin-top:2px">${esc(approvalNote)}</div></div><span class="pill ${c.approval_mode === "ask" ? "g" : "a"}">${c.approval_mode === "ask" ? "You approve" : "Automatic"}</span></div>
         <div class="toggle-row"><div class="f"><b>Claude</b><div class="desc" style="margin-top:2px">${esc(mode)}</div></div><span class="pill ${on ? "g" : "a"}">${on ? "On" : "Off"}</span></div>
         <div class="toggle-row"><div class="f"><b>How often</b><div class="desc" style="margin-top:2px">A plan at the open, a check every ${c.every_minutes} minutes, and a review after the close.</div></div></div>
-        <div class="toggle-row"><div class="f"><b>Last run</b><div class="desc" style="margin-top:2px">${c.last_run ? `${esc(KIND[c.last_run.kind] || c.last_run.kind)}, ${when(c.last_run.ts)}` : "Not yet"}</div></div></div>
+        <div class="toggle-row"><div class="f"><b>Last run</b><div class="desc" style="margin-top:2px">${c.last_run ? `${esc(runTitle(c.last_run))}, ${when(c.last_run.ts)}` : "Not yet"}</div></div></div>
         <div class="toggle-row"><div class="f"><b>Cost today ${info("What Claude's API calls cost today. At the daily cap in Settings, Claude stops checking until tomorrow; the stops on open trades keep working.")}</b>
           <div class="meter"><i style="width:${Math.min(100, 100 * c.spend.today / c.spend.cap)}%"></i></div>
-          <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month</div></div></div>
+          <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month${c.crypto.on ? ` · stocks $${num(c.spend.stocks)}, crypto $${num(c.spend.crypto)}` : ""}</div></div></div>
       </div>
-      <div class="card"><h3 style="margin-bottom:4px">Open positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
+      ${cryptoCard(c.crypto)}
+      ${researchCard(c.research)}
+      <div class="card"><h3 style="margin-bottom:4px">Stock positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
         ${pos.length ? pos.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${p.side} ${Math.abs(p.qty)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
             <div class="desc">${p.reason ? esc(p.reason) : "Not opened by Claude."}${p.stop ? ` Stop ${money(p.stop)}, target ${money(p.target)}, ${esc(p.hold)} trade.` : ""}</div></div>`).join("") : `<div class="empty">Nothing open.</div>`}</div>
       ${answered.length ? `<div class="card"><h3 style="margin-bottom:4px">Your answers</h3>${answered.map(p => `<div class="version"><div class="f"><b>${esc(p.symbol)}</b> <span class="m">${esc(p.direction)}</span>${p.note ? `<div class="desc">${esc(p.note)}</div>` : ""}</div>
@@ -613,13 +632,16 @@ async function renderSettings() {
                 max_position_pct: "Largest share of the account in a single position.", risk_per_trade: "Most one trade may lose if its stop is hit, as a share of the trader's money.",
                 max_exposure: "Most of the account invested at once, longs and shorts added up. Over 100% uses margin (borrowed money).",
                 agent_daily_spend: "Claude stops checking for the day once its API calls have cost this much. Stops on open trades keep working.",
-                max_trades_per_day: "Most new trades Claude may open in one day, so it can't overtrade."};
+                max_trades_per_day: "Most new trades Claude may open in one day, so it can't overtrade.",
+                crypto_daily_spend: "The crypto desk stops checking for the day once its API calls have cost this much. The code still checks its stops every minute.",
+                crypto_max_trades: "Most new crypto trades in one day.",
+                research_per_day: "How many strategies Claude designs each night for the code to backtest. About $0.40 per 100 on Sonnet, sent as one half-price batch."};
   const slider = (k, step, wrap) => { const l = s.limits[k], v = s.values[k];
     return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${fmtSetting(k, v)}</span></label>
       <input type="range" name="${k}" min="${l.low}" max="${l.high}" step="${step}" value="${v}"><div class="hint">${esc(tips[k])}</div></div>`; };
   const risk = pctKeys.map(k => slider(k, k === "max_exposure" ? 0.05 : 0.0005)).join("");
   const modes = Object.entries(s.modes).map(([k, label]) => `<button data-mode="${k}" class="${s.values.trader_mode === k ? "on" : ""}" title="${esc(label)}">${{claude: "Claude", share: "Share", code: "Code bots"}[k]}</button>`).join("");
-  const conn = Object.entries({alpaca: "Alpaca", supabase: "Supabase", claude: "Claude", telegram: "Telegram"}).filter(([k]) => s.connections[k]).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
+  const conn = Object.entries({alpaca: "Alpaca", crypto: "Alpaca crypto", supabase: "Supabase", claude: "Claude", telegram: "Telegram"}).filter(([k]) => s.connections[k]).map(([k, n]) => `<div class="conn"><div class="f"><b>${n}</b><div class="desc" style="margin-top:2px">${esc(s.connections[k].detail)}</div></div>
       <span class="pill ${s.connections[k].ok ? "g" : "r"}">${s.connections[k].ok ? "Connected" : "Not connected"}</span></div>`).join("");
   const beat = s.worker.heartbeat ? new Date(s.worker.heartbeat) : null, alive = beat && Date.now() - beat < 5 * 60e3;
   $("#mode").innerHTML = s.paper ? "<b>Paper trading</b>Practice money only. No real trades." : "<b>Real money</b>The bots trade a live account.";
@@ -633,6 +655,10 @@ async function renderSettings() {
         <div class="field"><label>Claude's trades ${info("Ask me first: Claude sends you each new trade with a full report, and nothing happens until you approve. On its own: Claude trades without asking.")}</label>
           <div class="seg" style="width:max-content" id="approval-mode">${Object.keys(s.approval_modes).map(k => `<button data-approval="${k}" class="${s.values.approval_mode === k ? "on" : ""}">${{ask: "Ask me first", auto: "On its own"}[k]}</button>`).join("")}</div></div>
         <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
+      </div>
+      <div class="card set"><h3>Crypto desk and research</h3>
+        <div class="toggle-row"><div class="f"><b>Crypto desk</b><div class="desc" style="margin-top:2px">${s.connections.crypto?.ok ? "Claude trades crypto in its own paper account, around the clock. Long only; the code checks stops every minute." : "Needs a second Alpaca paper account: add ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY on Railway."}</div></div><button class="switch ${s.values.crypto_enabled ? "on" : ""}" id="crypto-on"></button></div>
+        <div id="desk-limits">${slider("crypto_daily_spend", 0.5)}${slider("crypto_max_trades", 1)}${slider("research_per_day", 10)}</div>
       </div>
       <div class="card set"><h3>Trading</h3>
         <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new trades at once. Open positions keep their stops and can still be closed.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>
@@ -648,25 +674,27 @@ $("#settings-body").addEventListener("input", e => {
   if (e.target.type === "range") $(`[data-val="${e.target.name}"]`).textContent = fmtSetting(e.target.name, Number(e.target.value));
 });
 $("#settings-body").addEventListener("click", e => {
-  if (e.target.id === "trading") e.target.classList.toggle("on");
+  if (e.target.id === "trading" || e.target.id === "crypto-on") e.target.classList.toggle("on");
   const ap = e.target.closest("[data-approval]");
   if (ap) $$("#approval-mode button").forEach(b => b.classList.toggle("on", b === ap));
   const m = e.target.closest("[data-mode]");
   if (m) { $$("#trader-mode button").forEach(b => b.classList.toggle("on", b === m)); $("#mode-hint").textContent = settingsData.modes[m.dataset.mode]; }
 });
 function fmtSetting(k, v) {
-  if (k === "agent_daily_spend") return `$${Number(v).toFixed(2)}`;
-  if (k === "max_trades_per_day") return `${v}`;
+  if (k === "agent_daily_spend" || k === "crypto_daily_spend") return `$${Number(v).toFixed(2)}`;
+  if (["max_trades_per_day", "crypto_max_trades", "research_per_day"].includes(k)) return `${v}`;
   return `${(v * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 }
 $("#save-settings").onclick = async () => {
   const body = {}, on = $("#trading").classList.contains("on");
   if (on !== settingsData.values.trading_enabled) body.trading_enabled = on;
+  const cryptoOn = $("#crypto-on").classList.contains("on");
+  if (cryptoOn !== settingsData.values.crypto_enabled) body.crypto_enabled = cryptoOn;
   const mode = $("#trader-mode .on")?.dataset.mode;
   if (mode && mode !== settingsData.values.trader_mode) body.trader_mode = mode;
   const approval = $("#approval-mode .on")?.dataset.approval;
   if (approval && approval !== settingsData.values.approval_mode) body.approval_mode = approval;
-  $$("#risk input[type=range], #claude-limits input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
+  $$("#risk input[type=range], #claude-limits input[type=range], #desk-limits input[type=range]").forEach(i => { const v = Math.round(Number(i.value) * 1e4) / 1e4;
     if (Math.abs(v - settingsData.values[i.name]) > 1e-9) body[i.name] = v; });
   if (!Object.keys(body).length) return toast("Nothing changed.");
   try { await api("/settings", {method: "PUT", body}); toast("Saved. The trader uses these from its next check."); renderSettings(); }

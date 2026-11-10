@@ -39,24 +39,32 @@ def _robust(recipe, close, base_sharpe):
 
 
 def run_round(store, researcher, close, count=8):
+    """One round, right now (python -m mackie research). The worker uses the batch factory instead."""
     trials = store.rows("research_trials")
     rounds = store.rows("research_rounds", order="id", desc=True, limit=5)
     notes = [r["notes"] for r in rounds if r.get("notes")]
     proposal = researcher.propose(trials, len(trials), notes, count)
     if proposal is None:
         return None
-    round_row = store.insert("research_rounds", {"ts": now(), "model": researcher.model, "notes": proposal.notes})
+    return score(store, close, [(r.name, r.hypothesis, to_dict(r)) for r in proposal.recipes],
+                 {"model": researcher.model, "notes": proposal.notes})
+
+
+def score(store, close, recipes, round_info):
+    """Backtests new recipes [(name, hypothesis, recipe dict)], saves them as one round and promotes the ones that
+    pass every rule. Returns the new trials."""
+    trials = store.rows("research_trials")
+    round_row = store.insert("research_rounds", {"ts": now(), **round_info})
     round_id = round_row["id"] if round_row else None
 
     seen = {_key(t["recipe"]) for t in trials}
     new = []
-    for r in proposal.recipes:
-        recipe = to_dict(r)
+    for name, hypothesis, recipe in recipes:
         if not recipe["universe"] or not recipe["signals"] or _key(recipe) in seen:
             continue
         seen.add(_key(recipe))
         scores = engine.evaluate(recipe, close)
-        new.append({"round_id": round_id, "ts": now(), "name": r.name, "hypothesis": r.hypothesis, "recipe": recipe,
+        new.append({"round_id": round_id, "ts": now(), "name": name, "hypothesis": hypothesis, "recipe": recipe,
                     "train": scores["train"], "validation": scores["validation"], "status": "tested"})
 
     # Deflate every validation Sharpe by the total number of trials and how spread out their Sharpes are
@@ -70,7 +78,9 @@ def run_round(store, researcher, close, count=8):
             h = t["holdout"]
             beat = h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
             t["status"] = "promoted" if beat else "failed_holdout"
-        store.insert("research_trials", t)
+        row = store.insert("research_trials", t)
+        if row and row.get("id"):
+            t["id"] = row["id"]
     print(f"round {round_id}: {len(new)} new recipes, {sum(t['status'] == 'promoted' for t in new)} promoted")
     return new
 

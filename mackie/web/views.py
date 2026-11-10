@@ -189,17 +189,17 @@ def activity(store, book, s, days=1):
                                               "failed_runs": sum(i["title"] == "A bot run failed" for i in items)}}
 
 
-def claude_page(store, s, broker=None):
+def claude_page(store, s, broker=None, crypto=None):
     """Everything the Claude page shows: its plan, decisions with reasons, lessons, positions and what it costs."""
     from ..agent.trader import et_day_start, proposals, spent_today
 
     day = et_day_start()
     journal = store.recent("agent_journal", limit=300)
-    plans = [j for j in journal if j.get("kind") == "plan"]
+    plans = [j for j in journal if j.get("kind") == "plan" and (j.get("desk") or "stocks") == "stocks"]
     runs = [r for r in store.recent("agent_runs", limit=120) if r.get("kind") != "chat"][:60]
     month = day.replace(day=1)
     trades = [dict(_order_row(o, s), details=o.get("details")) for o in store.recent("orders", "submitted_at", limit=300)
-              if o.get("bot") == "claude"][:40]
+              if o.get("bot") in ("claude", "claude-crypto")][:40]
     state = store.get_state("claude")
     mine = state.get("positions", {})
     positions = []
@@ -225,13 +225,51 @@ def claude_page(store, s, broker=None):
         "last_plan": plans[0] if plans else None,
         "notes": [j for j in journal if j.get("kind") == "note"][:20],
         "lessons": [j for j in journal if j.get("kind") == "lesson"][:30],
-        "runs": [{k: r.get(k) for k in ("id", "ts", "kind", "status", "summary", "actions", "cost", "tool_calls")}
-                 for r in runs],
-        "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status")},
+        "runs": [{**{k: r.get(k) for k in ("id", "ts", "kind", "status", "summary", "actions", "cost", "tool_calls")},
+                  "desk": r.get("desk") or "stocks"} for r in runs],
+        "crypto": _crypto_desk(store, s, crypto),
+        "research": _factory(store, s),
+        "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
-        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend,
+        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend + (s.crypto_daily_spend if s.crypto_on else 0),
+                  "stocks": spent_today(store, "stocks"), "crypto": spent_today(store, "crypto"),
                   "month": round(sum(float(r.get("cost") or 0) for r in store.recent("agent_runs", since=month, limit=5000)), 2)},
     }
+
+
+def _crypto_desk(store, s, crypto):
+    from ..agent.crypto_desk import CryptoTrader, utc_day_start
+    from ..agent.trader import spent_today
+
+    state = store.get_state(CryptoTrader.STATE)
+    out = {"on": s.crypto_on, "configured": bool(s.crypto_key and s.crypto_secret), "every_minutes": s.crypto_every_minutes,
+           "spend": {"today": spent_today(store, "crypto"), "cap": s.crypto_daily_spend},
+           "plan": next((j for j in store.recent("agent_journal", since=utc_day_start(), limit=100)
+                         if j.get("desk") == "crypto" and j.get("kind") == "plan"), None),
+           "account": None, "positions": []}
+    if crypto is not None:
+        try:
+            a = crypto.account()
+            out["account"] = {"equity": a["equity"], "today_pct": 100 * (a["equity"] / a["last_equity"] - 1)
+                              if a.get("last_equity") else None}
+            mine = state.get("positions", {})
+            out["positions"] = [{"symbol": sym, "qty": p["qty"], "price": p["current_price"], "pl": p["unrealized_pl"],
+                                 "value": p["market_value"], "stop": mine.get(sym, {}).get("stop"),
+                                 "target": mine.get(sym, {}).get("target"), "reason": mine.get(sym, {}).get("reason")}
+                                for sym, p in crypto.positions().items()]
+        except Exception as e:
+            out["error"] = str(e)[:200]
+    return out
+
+
+def _factory(store, s):
+    from ..research.factory import STATE
+
+    state = store.get_state(STATE) or {}
+    trials = store.rows("research_trials", order="id", desc=True, limit=2000)
+    return {"per_day": s.research_per_day, "model": s.research_model, "waiting": bool(state.get("batch_id")),
+            "last": state.get("last"), "total_tested": len(trials),
+            "promoted": [{"name": t["name"], "ts": t.get("ts")} for t in trials if t.get("status") == "promoted"][:10]}
 
 
 def chat_items(messages, names):
