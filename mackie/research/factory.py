@@ -2,7 +2,8 @@
 
 Each night the worker sends one Message Batch (half the price of normal calls): about ten requests of ten
 strategies, each request focused on a different family so they don't all propose the same thing. Batches usually
-finish within an hour. The worker then backtests every recipe with the same rules as the nightly loop
+finish within an hour. When there are near-misses (mackie/research/optimise.py), up to 30% of the requests ask
+Claude to improve them instead of inventing new ideas. The worker then backtests every recipe with the same rules as the nightly loop
 (mackie/research/loop.py): validation beats SPY, deflated Sharpe after counting every trial, robust to 20% nudges,
 then the locked holdout once. Promoted strategies go straight into the stocks desk's playbook and marco hears
 about it on Telegram.
@@ -14,12 +15,14 @@ import anthropic
 
 from ..notify import notify
 from ..store import now
+from . import optimise
 from .loop import score
 from .researcher import SYSTEM, Proposal, Recipe, leaderboard_text, to_dict
 
 STATE = "research_factory"
 PER_REQUEST = 10
 POLL_MINUTES = 10
+IMPROVE_SHARE = 0.3  # up to this share of each night's requests improve near-misses instead of inventing new ideas
 FOCUS = [
     "trend following on single ETFs and baskets",
     "cross-sectional momentum and rotation (sectors, countries, asset classes)",
@@ -56,15 +59,29 @@ def submit(store, settings, client=None):
     system = [{"type": "text", "text": SYSTEM},
               {"type": "text", "text": f"Results so far:\n{board}", "cache_control": {"type": "ephemeral"}}]
     schema = anthropic.transform_schema(Proposal.model_json_schema())
-    requests = [{"custom_id": f"focus-{i}", "params": {
-        "model": settings.research_model, "max_tokens": 16000, "system": system,
-        "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
-        "messages": [{"role": "user", "content": f"Propose {per} new strategies to test next. Focus this batch on: "
-                                                 f"{FOCUS[i % len(FOCUS)]}. Don't repeat a recipe already tried."}]}}
-        for i in range(n)]
+
+    def request(custom_id, content):
+        return {"custom_id": custom_id, "params": {
+            "model": settings.research_model, "max_tokens": 16000, "system": system,
+            "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+            "messages": [{"role": "user", "content": content}]}}
+
+    # Near-misses first: each improve request carries up to `per` of them, one improved version asked for each
+    misses = optimise.near_misses(trials, int(n * IMPROVE_SHARE) * per) if n > 1 else []
+    groups = [misses[i:i + per] for i in range(0, len(misses), per)]
+    requests = [request(f"improve-{g}", "These strategies nearly passed. For each one, propose one improved version "
+                        "that fixes why it failed (one or two changes, with a reason), and set `parent` to its exact "
+                        "name. Don't just shrink or stretch every setting; the code already tunes those.\n\n"
+                        + json.dumps([optimise.for_claude(t) for t in group], indent=1))
+                for g, group in enumerate(groups)]
+    day = now().toordinal()
+    requests += [request(f"focus-{i}", f"Propose {per} new strategies to test next. Focus this batch on: "
+                                       f"{FOCUS[(day + i) % len(FOCUS)]}. Don't repeat a recipe already tried.")
+                 for i in range(n - len(requests))]
     batch = client.messages.batches.create(requests=requests)
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(), "model": settings.research_model,
-                            "asked_for": n * per, "last_poll": None})
+                            "asked_for": n * per, "last_poll": None, "improving": len(misses),
+                            "parents": {t["name"]: t["id"] for t in misses}})
     print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies)")
     return batch.id
 
@@ -88,6 +105,7 @@ def collect(store, settings, load_closes, client=None, force=False):
         return None
 
     model = state.get("model") or settings.research_model
+    parents = state.get("parents") or {}
     recipes, notes, cost, failed = [], [], 0.0, 0
     for r in client.messages.batches.results(batch_id):
         if r.result.type != "succeeded":
@@ -110,7 +128,8 @@ def collect(store, settings, load_closes, client=None, force=False):
                 x = Recipe.model_validate(raw)
             except ValueError:
                 continue
-            recipes.append((x.name, x.hypothesis, to_dict(x)))
+            parent = parents.get(x.parent) if x.parent and r.custom_id.startswith("improve") else None
+            recipes.append((x.name, x.hypothesis, to_dict(x), parent, "improved" if parent else "claude"))
 
     close = load_closes()  # if this fails (Yahoo down), the batch stays and is collected next time
     new = score(store, close, recipes, {"model": model, "notes": "\n\n".join(notes)[:6000], "cost": round(cost, 4),
@@ -125,6 +144,7 @@ def collect(store, settings, load_closes, client=None, force=False):
              "cost": round(today["cost"] + cost, 4)}
     store.set_state(STATE, {"today": today, "last": {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(new),
                                                      "promoted": len(promoted), "failed_requests": failed,
+                                                     "improved": sum(1 for x in new if x.get("parent_id")),
                                                      "cost": round(cost, 4)}})
     if promoted:
         names = ", ".join(x["name"] for x in promoted)

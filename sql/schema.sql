@@ -121,6 +121,10 @@ create table if not exists research_trials (
   dsr numeric,
   status text  -- tested | promoted | failed_holdout
 );
+-- Optimising: which rule a trial failed, and the strategy an improved version came from
+alter table research_trials add column if not exists failed_at text;  -- no_result | validation | dsr | robust | holdout
+alter table research_trials add column if not exists parent_id bigint;
+alter table research_trials add column if not exists origin text default 'claude';  -- claude | improved | tuned
 
 -- Day trading studio: strategies (with every version), Claude's chats, carrot points and lessons
 create table if not exists daytrade_strategies (

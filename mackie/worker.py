@@ -8,7 +8,7 @@
   check every AGENT_EVERY_MINUTES while the market is open, and a review after the close (mackie/agent/trader.py).
 - The crypto desk (its own account, when ALPACA_CRYPTO_API_KEY is set): stops and targets checked every loop, a
   plan each UTC day, a check every CRYPTO_EVERY_MINUTES and a review of the day before (mackie/agent/crypto_desk.py).
-- Once a night (after RESEARCH_HOUR_UTC, default 6): sends the research factory's batch of RESEARCH_PER_DAY
+- Once a night (after RESEARCH_HOUR_UTC, default 6): tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
   strategies and precomputes the dashboards. When the batch is done (usually within the hour) the worker
   backtests every strategy in it (mackie/research/factory.py).
 - Every loop writes a heartbeat, so GitHub's scheduled runs stand down while the worker is alive.
@@ -38,6 +38,12 @@ def _closes():
 
 
 def nightly(settings, store):
+    try:  # tune near-misses first (free, code only) so tonight's batch sees how the tuned versions did
+        from .research.optimise import tune
+
+        tune(store, _closes())
+    except Exception:
+        print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:
         try:
             from .research.factory import submit

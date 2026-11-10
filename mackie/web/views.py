@@ -264,11 +264,20 @@ def _crypto_desk(store, s, crypto):
 
 def _factory(store, s):
     from ..research.factory import STATE
+    from ..research.optimise import near_misses
 
     state = store.get_state(STATE) or {}
     trials = store.rows("research_trials", order="id", desc=True, limit=2000)
+    by_id = {t.get("id"): t for t in trials}
+    sharpe = lambda t: (t.get("validation") or {}).get("sharpe")  # noqa: E731
+    better = [{"name": t["name"], "parent": by_id[t["parent_id"]]["name"], "how": t.get("origin"),
+               "before": round(sharpe(by_id[t["parent_id"]]), 2), "after": round(sharpe(t), 2)}
+              for t in trials if t.get("parent_id") in by_id and sharpe(t) is not None
+              and sharpe(by_id[t["parent_id"]]) is not None and sharpe(t) > sharpe(by_id[t["parent_id"]])]
     return {"per_day": s.research_per_day, "model": s.research_model, "waiting": bool(state.get("batch_id")),
             "last": state.get("last"), "total_tested": len(trials),
+            "near_misses": len(near_misses(trials, 10_000)), "improved_versions": sum(1 for t in trials if t.get("parent_id")),
+            "improvements": sorted(better, key=lambda b: b["after"] - b["before"], reverse=True)[:5],
             "promoted": [{"name": t["name"], "ts": t.get("ts")} for t in trials if t.get("status") == "promoted"][:10]}
 
 

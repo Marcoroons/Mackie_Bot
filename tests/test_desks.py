@@ -213,3 +213,69 @@ def test_claude_page_settings_and_worker_know_the_desks(monkeypatch):
     client.put("/api/settings", json={"crypto_enabled": True})
     worker.step(settings(), FakeBroker(), store, None, state, crypto=crypto)
     assert called == [crypto]
+
+
+def stored(name, lookback):
+    from mackie.research.researcher import Recipe, to_dict
+
+    return to_dict(Recipe.model_validate(recipe(name, lookback)))
+
+
+def near_miss(store, name, val, spy=0.8, status="tested", dsr=0.5):
+    return store.insert("research_trials", {"name": name, "hypothesis": "h", "recipe": stored(name, 126),
+                                            "train": {"sharpe": 0.6}, "validation": {"sharpe": val, "spy_sharpe": spy},
+                                            "dsr": dsr, "status": status})
+
+
+def test_failed_strategies_are_kept_and_near_misses_get_optimised(monkeypatch):
+    from mackie.research import loop, optimise
+
+    store = MemoryStore(verbose=False)
+    close = closes()
+    new = loop.score(store, close, [("Mom 6m", "h", stored("Mom 6m", 126))], {"model": "m"})
+    assert new[0]["failed_at"] in ("validation", "dsr", "robust", "no_result") and new[0]["origin"] == "claude"
+    assert store.rows("research_trials")[0]["failed_at"] == new[0]["failed_at"]  # kept, with the reason
+
+    store = MemoryStore(verbose=False)
+    close_one = near_miss(store, "Close one", 0.75)       # 94% of SPY: a near-miss
+    near_miss(store, "Far off", 0.3)                       # too far off
+    near_miss(store, "Beat SPY, lucky", 0.9, dsr=0.4)      # beat SPY but failed the luck check: a near-miss
+    near_miss(store, "Failed holdout", 0.9, status="failed_holdout", dsr=0.99)  # never re-tuned
+    picks = optimise.near_misses(store.rows("research_trials"), 10)
+    assert [t["name"] for t in picks] == ["Beat SPY, lucky", "Close one"]
+    assert optimise.for_claude(picks[0])["why_it_failed"].startswith("its edge wasn't strong enough")
+
+    # The code tunes on the training years only and tests the tuned version like any new strategy
+    found = optimise.tune_one(close_one["recipe"], close, max_evals=15)
+    if found:
+        assert found[1] >= 0.0
+    monkeypatch.setattr(optimise, "tune_one", lambda r, c: ({**r, "rebalance": "W"}, 1.0))
+    tuned = optimise.tune(store, close)
+    assert sorted(t["name"] for t in tuned) == ["Beat SPY, lucky (tuned)", "Close one (tuned)"]
+    assert all(t["origin"] == "tuned" and t["parent_id"] for t in tuned)
+    assert optimise.tune(store, close) == []  # each near-miss is tuned once
+
+    # Claude gets an "improve these" request, and its improved versions keep the link to their parent
+    ids = {t["name"]: t["id"] for t in picks}
+    improved = {**recipe("Close one v2", 189), "parent": "Close one", "regime_filter": True, "regime_days": 200}
+    batches = FakeBatches([])
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    factory.submit(store, settings(research_per_day=100), client)
+    reqs = batches.created[0]
+    assert len(reqs) == 10 and reqs[0]["custom_id"] == "improve-0" and reqs[1]["custom_id"].startswith("focus-")
+    assert '"Close one"' in reqs[0]["params"]["messages"][0]["content"]
+    batches.status = "ended"
+    reply = json.dumps({"notes": "n", "recipes": [improved]})
+    msg = SimpleNamespace(content=[SimpleNamespace(type="text", text=reply)], stop_reason="end_turn",
+                          usage=SimpleNamespace(input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
+                                                cache_creation_input_tokens=0))
+    batches.results = lambda bid: iter([SimpleNamespace(custom_id="improve-0",
+                                                        result=SimpleNamespace(type="succeeded", message=msg))])
+    new = factory.collect(store, settings(), closes, client, force=True)
+    assert new[0]["parent_id"] == ids["Close one"] and new[0]["origin"] == "improved"
+    assert "parent" not in new[0]["recipe"]
+    assert store.get_state(factory.STATE)["last"]["improved"] == 1
+
+    from mackie.web.views import _factory
+    page = _factory(store, settings())
+    assert page["improved_versions"] == 3 and page["near_misses"] >= 0
