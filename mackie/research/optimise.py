@@ -27,19 +27,22 @@ FACTORS = (0.5, 0.75, 1.25, 1.5)
 MIN_GAIN = 1.05       # a tuned version must beat its parent's training Sharpe by 5%
 STATE = "research_optimiser"
 
-REASONS = {"no_result": "it never took a position", "validation": "its 2013-2019 Sharpe didn't beat SPY's",
+REASONS = {"no_result": "it never took a position",
+           "validation": "its validation-years Sharpe didn't beat SPY's (or, for a day trade, it traded too rarely)",
            "dsr": "its edge wasn't strong enough to rule out luck after counting every strategy tried",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
-           "holdout": "it failed the locked 2020+ test"}
+           "holdout": "it failed the locked holdout test"}
 
 
-def near_misses(trials, limit, skip=()):
-    """Strategies worth improving, closest to passing first."""
+def near_misses(trials, limit, skip=(), kind=None):
+    """Strategies worth improving, closest to passing first. `kind` "swing" or "day" keeps only that kind."""
+    from .loop import kind_of
+
     children = Counter(t.get("parent_id") for t in trials if t.get("parent_id"))
     out = []
     for t in trials:
         v = t.get("validation") or {}
-        if (t.get("id") and t["id"] not in skip and why_failed(t) in ("validation", "dsr", "robust")
+        if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in ("validation", "dsr", "robust")
                 and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * v.get("spy_sharpe", 0)
                 and children[t["id"]] < MAX_CHILDREN):
             out.append(t)
@@ -106,7 +109,7 @@ def tune(store, close, limit=TUNE_PER_NIGHT):
     state = store.get_state(STATE) or {}
     done = set(state.get("tuned") or [])
     trials = store.rows("research_trials")
-    picks = near_misses(trials, limit, skip=done)
+    picks = near_misses(trials, limit, skip=done, kind="swing")  # day trades are improved by Claude only
     recipes = []
     for t in picks:
         done.add(t["id"])

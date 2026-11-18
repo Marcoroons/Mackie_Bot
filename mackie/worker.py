@@ -38,19 +38,39 @@ def _closes():
     return history.yahoo_closes(engine.UNIVERSE)
 
 
+_MINUTE_DATA = {}
+
+
+def _minute_days(settings):
+    """A loader of 5-minute days by market since 2016 (Alpaca), kept in memory for 12 hours between calls."""
+    from .daytrade.data import MarketData
+    from .daytrade.spec import DATA_START
+
+    if "data" not in _MINUTE_DATA:
+        _MINUTE_DATA["data"] = MarketData(settings.alpaca_key, settings.alpaca_secret)
+    return lambda markets: _MINUTE_DATA["data"](markets, DATA_START)
+
+
 def nightly(settings, store):
     try:
         close = _closes()
     except Exception:
         close = None
         print(f"price history failed\n{traceback.format_exc(limit=3)}")
-    if close is not None:
-        try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
-            from .paper import update
+    from .paper import day_markets, update
 
-            update(store, settings, close)
+    days = None
+    markets = day_markets(store)
+    if len(markets) > 1:  # SPY alone means no day strategies on paper
+        try:
+            days = _minute_days(settings)(markets)
         except Exception:
-            print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+            print(f"minute bars failed\n{traceback.format_exc(limit=3)}")
+    try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
+        update(store, settings, close, days=days)
+    except Exception:
+        print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+    if close is not None:
         try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
             from .research.optimise import tune
 
@@ -111,7 +131,7 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
         try:
             from .research.factory import collect
 
-            if collect(store, live, _closes) is not None:
+            if collect(store, live, _closes, load_days=_minute_days(live)) is not None:
                 ran.append("research")
         except Exception:
             print(f"research collect failed\n{traceback.format_exc(limit=3)}")

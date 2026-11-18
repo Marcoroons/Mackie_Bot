@@ -285,6 +285,7 @@ def _paper_desk(store, s):
 
 def _factory(store, s):
     from ..research.factory import STATE
+    from ..research.intraday import is_day
     from ..research.optimise import near_misses
 
     state = store.get_state(STATE) or {}
@@ -297,6 +298,7 @@ def _factory(store, s):
               and sharpe(by_id[t["parent_id"]]) is not None and sharpe(t) > sharpe(by_id[t["parent_id"]])]
     return {"per_day": s.research_per_day, "model": s.research_model, "waiting": bool(state.get("batch_id")),
             "last": state.get("last"), "total_tested": len(trials),
+            "day_tested": sum(1 for t in trials if is_day(t)), "day_near_misses": len(near_misses(trials, 10_000, kind="day")),
             "near_misses": len(near_misses(trials, 10_000)), "improved_versions": sum(1 for t in trials if t.get("parent_id")),
             "improvements": sorted(better, key=lambda b: b["after"] - b["before"], reverse=True)[:5],
             "promoted": [{"name": t["name"], "ts": t.get("ts")} for t in trials if t.get("status") == "promoted"][:10]}

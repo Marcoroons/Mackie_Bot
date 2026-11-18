@@ -65,13 +65,17 @@ def _vwap(day):
 
 
 def _rsi(close, n):
+    """RSI over the last n bar-to-bar changes (NaN until there are n of them)."""
     n = int(n)
     out = np.full(len(close), np.nan)
+    if len(close) <= n:
+        return out
     diff = np.diff(close)
-    for i in range(n, len(close)):
-        window = diff[i - n:i]
-        up, down = window[window > 0].sum(), -window[window < 0].sum()
-        out[i] = 100.0 if down == 0 else 100 - 100 / (1 + up / down)
+    up = np.concatenate([[0.0], np.cumsum(np.where(diff > 0, diff, 0.0))])
+    down = np.concatenate([[0.0], np.cumsum(np.where(diff < 0, -diff, 0.0))])
+    u, d = up[n:] - up[:-n], down[n:] - down[:-n]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out[n:] = np.where(d <= 1e-12, 100.0, 100 - 100 / (1 + u / np.where(d <= 1e-12, 1.0, d)))
     return out
 
 
