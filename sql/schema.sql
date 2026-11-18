@@ -121,6 +121,10 @@ create table if not exists research_trials (
   dsr numeric,
   status text  -- tested | promoted | failed_holdout
 );
+-- Optimising: which rule a trial failed, and the strategy an improved version came from
+alter table research_trials add column if not exists failed_at text;  -- no_result | validation | dsr | robust | holdout
+alter table research_trials add column if not exists parent_id bigint;
+alter table research_trials add column if not exists origin text default 'claude';  -- claude | improved | tuned
 
 -- Day trading studio: strategies (with every version), Claude's chats, carrot points and lessons
 create table if not exists daytrade_strategies (
@@ -212,6 +216,12 @@ create table if not exists agent_proposals (
   decided_at timestamptz,
   result jsonb
 );
+
+-- Desks (stocks, crypto) and the research factory's batches. Safe to rerun.
+alter table agent_runs add column if not exists desk text default 'stocks';
+alter table agent_journal add column if not exists desk text default 'stocks';
+alter table research_rounds add column if not exists cost numeric;
+alter table research_rounds add column if not exists batch_id text;
 
 create index if not exists signals_ts on signals (ts desc);
 create index if not exists orders_ts on orders (submitted_at desc);

@@ -13,7 +13,7 @@ import urllib.request
 
 API = "https://api.telegram.org"
 HELP = ("Talk to me like a trading partner: ask what I'm doing, suggest a strategy, or tell me to stay out of "
-        "something.\n\n/status: account, positions and today's activity\n/pause: stop new trades\n"
+        "something.\n\n/status: account, positions and today's activity\n/report: the latest daily report\n/pause: stop new trades\n"
         "/resume: allow new trades again\n/check: look at the market now\n/new: start a fresh conversation")
 
 
@@ -93,6 +93,9 @@ class Bot:
             return self.reply(cid, "Trading is back on." if on else "Paused: no new trades. Open trades keep their stops.")
         if text == "/status":
             return self.reply(cid, self.status())
+        if text == "/report":
+            last = next((j for j in self.store.recent("agent_journal", limit=300) if j.get("kind") == "report"), None)
+            return self.reply(cid, last["text"] if last else "No report yet. The first one arrives tomorrow morning.")
         if text == "/new":
             from .agent.desk import Desk
 
@@ -136,6 +139,19 @@ class Bot:
             lines.append(f"{s}: {'short' if p['qty'] < 0 else 'long'} {abs(p['qty']):g}, {p['unrealized_pl']:+,.0f}")
         if not pos:
             lines.append("No open positions.")
+        if live.crypto_on:
+            try:
+                from .crypto import CryptoBroker
+
+                cb = CryptoBroker(self.s.crypto_key, self.s.crypto_secret, paper=self.s.alpaca_paper)
+                ca, cpos = cb.account(), cb.positions()
+                held = ", ".join(f"{sym} {p['unrealized_pl']:+,.0f}" for sym, p in cpos.items()) or "nothing open"
+                lines.append(f"\nCrypto desk ${ca['equity']:,.0f}: {held}")
+            except Exception as e:
+                lines.append(f"\nCrypto desk: couldn't read the account ({type(e).__name__})")
+        last_batch = (self.store.get_state("research_factory") or {}).get("last")
+        if last_batch:
+            lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']}")
         last = next((r for r in self.store.recent("agent_runs", limit=20) if r.get("kind") != "chat"), None)
         if last and last.get("summary"):
             lines.append(f"\nLast check: {last['summary'][:600]}")

@@ -60,6 +60,8 @@ class Recipe(BaseModel):
     max_leverage: float = Field(ge=1.0, le=engine.MAX_LEVERAGE)
     rebalance: Literal["D", "W", "M"]
     allow_short: bool
+    parent: str | None = Field(default=None, description="for an improved version of an earlier strategy: that "
+                                                         "strategy's exact name; otherwise null")
 
 
 class Proposal(BaseModel):
@@ -68,7 +70,7 @@ class Proposal(BaseModel):
 
 
 def to_dict(recipe):
-    d = recipe.model_dump()
+    d = recipe.model_dump(exclude={"parent"})
     d["universe"] = [t for t in dict.fromkeys(d["universe"]) if t in engine.UNIVERSE]
     d["signals"] = [{"type": s["type"], "weight": s["weight"],
                      "params": engine.clean_params(s["type"], {p["name"]: p["value"] for p in s["params"]})}
@@ -79,6 +81,8 @@ def to_dict(recipe):
 def leaderboard_text(trials, n_trials, notes, top=20, recent=10):
     """What Claude sees: the best and the latest trials with training results and a validation summary.
     Holdout results are never included."""
+    from .loop import why_failed
+
     def row(t):
         tr, va = t.get("train") or {}, t.get("validation") or {}
         return {"name": t["name"], "hypothesis": t.get("hypothesis"), "recipe": t["recipe"],
@@ -87,7 +91,9 @@ def leaderboard_text(trials, n_trials, notes, top=20, recent=10):
                 "validation_sharpe": round(va.get("sharpe", 0.0), 2) if va else None,
                 "validation_spy_sharpe": round(va.get("spy_sharpe", 0.0), 2) if va else None,
                 "deflated_sharpe": round(t.get("dsr") or 0.0, 2),
-                "passed_validation": t.get("status") in ("promoted", "failed_holdout")}
+                "passed_validation": t.get("status") in ("promoted", "failed_holdout"),
+                "failed_at": why_failed(t) if why_failed(t) != "holdout" else None,  # the holdout stays hidden
+                "improved_version": bool(t.get("parent_id"))}
     best = sorted(trials, key=lambda t: (t.get("validation") or {}).get("sharpe", -9), reverse=True)[:top]
     latest = [t for t in sorted(trials, key=lambda t: t.get("id", 0), reverse=True) if t not in best][:recent]
     return json.dumps({"trials_so_far": n_trials, "your_notes_from_recent_rounds": notes,

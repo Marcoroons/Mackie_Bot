@@ -25,7 +25,7 @@ ET = ZoneInfo("America/New_York")
 MAX_TOOL_CALLS = 15  # per run
 DAY_CLOSE = time(15, 50)  # "day" trades are sold by the code at this time
 # Dollars per million tokens: input, output, cache read, cache write
-PRICES = {"claude-opus-5-5": (4, 20, 0.2, 5), "claude-sonnet-5-5": (2, 10, 0.2, 2.5), "claude-fable-5-1": (10, 50, 0.25, 12.5)}
+PRICES = {"claude-opus-5-5": (4, 20, 0.2, 5), "claude-sonnet-5-5": (2, 10, 0.1, 2.5), "claude-fable-5-1": (10, 50, 0.25, 12.5)}
 DEFAULT_PRICE = (5, 25, 0.5, 6.25)
 
 SYSTEM = """You are the portfolio manager of marco's Alpaca paper-trading account (practice money, US stocks and ETFs).
@@ -124,22 +124,39 @@ def et_day_start(t=None):
     return t.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def spent_today(store):
-    return round(sum(float(r.get("cost") or 0) for r in store.recent("agent_runs", since=et_day_start())), 4)
+def spent_today(store, desk=None):
+    """Claude spend today (ET day), for one desk or all of them. Chat counts toward the stocks desk."""
+    runs = store.recent("agent_runs", since=et_day_start())
+    return round(sum(float(r.get("cost") or 0) for r in runs if desk is None or (r.get("desk") or "stocks") == desk), 4)
 
 
 class ClaudeTrader:
+    """The stocks desk. Other desks (crypto) subclass it and swap the prompts, tools, broker and safety net."""
+    DESK, STATE, BOT = "stocks", "claude", "claude"
+    SYSTEM, TOOLS, KIND_PROMPTS = SYSTEM, TOOLS, KIND_PROMPTS
+
     def __init__(self, settings, broker, store, client=None):
         self.s, self.broker, self.store = settings, broker, store
         self.client = client or anthropic.Anthropic(api_key=settings.anthropic_key)
-        self.model = settings.claude_model
+        self.model = settings.trader_model
+
+    @property
+    def daily_cap(self):
+        return self.s.agent_daily_spend
+
+    def market_open(self):
+        return self.broker.clock()["is_open"]
+
+    def journal(self, limit=200, since=None):
+        rows = self.store.recent("agent_journal", since=since, limit=limit)
+        return [r for r in rows if (r.get("desk") or "stocks") == self.DESK]
 
     # What Claude sees at the start of every run
 
     def _guard(self, account, positions):
         today = et_day_start()
         trades = [o for o in self.store.recent("orders", ts_col="submitted_at", since=today)
-                  if o.get("bot") == "claude" and o.get("status") != "rejected_by_risk" and o.get("side") != "close"]
+                  if o.get("bot") == self.BOT and o.get("status") != "rejected_by_risk" and o.get("side") != "close"]
         off = ()
         if self.s.trader_mode == "share":
             off = (*self.s.intraday_symbols, *self.s.weekly_symbols, *self.s.news_symbols)
@@ -147,7 +164,7 @@ class ClaudeTrader:
 
     def context(self, kind, account, positions, guard):
         t = now().astimezone(ET)
-        state = self.store.get_state("claude")
+        state = self.store.get_state(self.STATE)
         mine = state.get("positions", {})
         held = []
         for sym, p in positions.items():
@@ -159,8 +176,8 @@ class ClaudeTrader:
                          if p["qty"] else 0,
                          "opened": m.get("opened"), "hold": m.get("hold", "not opened by you"), "stop": m.get("stop"),
                          "target": m.get("target"), "your_reason": m.get("reason")})
-        journal = self.store.recent("agent_journal", since=et_day_start())
-        lessons = [r["text"] for r in self.store.recent("agent_journal", limit=200) if r.get("kind") == "lesson"][:20]
+        journal = self.journal(since=et_day_start())
+        lessons = [r["text"] for r in self.journal() if r.get("kind") == "lesson"][:20]
         trades = [f"{o['submitted_at']}: {o.get('side')} {o.get('qty') or ''} {o['symbol']} ({o.get('status')}): "
                   f"{o.get('reason')}" for o in self.store.recent("orders", ts_col="submitted_at", limit=60)
                   if o.get("bot") == "claude"][:15]
@@ -184,10 +201,10 @@ class ClaudeTrader:
             "todays_plan_and_notes": [f"[{r['kind']}] {r['text']}" for r in reversed(journal) if r["kind"] != "lesson"],
             "your_lessons": lessons,
             "your_recent_trades": trades,
-            "spent_on_claude_today": f"${spent_today(self.store):.2f} of ${self.s.agent_daily_spend:.2f}",
+            "spent_on_claude_today": f"${spent_today(self.store, self.DESK):.2f} of ${self.daily_cap:.2f}",
             "approval_mode": self.s.approval_mode,
             "playbook": [{k: p.get(k) for k in ("id", "name", "rules", "symbols", "hold", "why")}
-                         for p in active_playbook(self.store)],
+                         for p in active_playbook(self.store, self.DESK)],
             "marcos_instructions": (self.store.get_state("claude_instructions") or {}).get("text") or "none",
             "waiting_for_marco": [{k: p.get(k) for k in ("id", "symbol", "direction", "dollars", "hold", "reason",
                                                           "expires_at")} for p in pending_proposals(self.store)],
@@ -316,11 +333,11 @@ class ClaudeTrader:
                                           f"claude-{symbol}-{now():%Y%m%d%H%M%S}")
         self.store.insert("orders", {**row, **order, "side": row["side"],
                                      "details": {**row["details"], "stop": round(stop, 2), "target": round(target, 2)}})
-        state = self.store.get_state("claude")
+        state = self.store.get_state(self.STATE)
         state.setdefault("positions", {})[symbol] = {
             "direction": direction, "hold": a["hold"], "stop": round(stop, 2), "target": round(target, 2),
             "reason": a["reason"][:500], "opened": now().astimezone(ET).strftime("%Y-%m-%d %H:%M")}
-        self.store.set_state("claude", state)
+        self.store.set_state(self.STATE, state)
         guard.trades_today += 1
         guard.positions[symbol] = {"market_value": sign * qty * price}
         if tell:
@@ -336,18 +353,18 @@ class ClaudeTrader:
         if symbol not in self.broker.positions():
             return {"done": False, "why": f"not holding {symbol}"}
         order = self.broker.close_position(symbol)
-        self.store.insert("orders", {**order, "bot": "claude", "side": "close", "submitted_at": now(),
+        self.store.insert("orders", {**order, "bot": self.BOT, "side": "close", "submitted_at": now(),
                                      "reason": reason[:1000], "details": {"agent_run": run_id}})
-        state = self.store.get_state("claude")
+        state = self.store.get_state(self.STATE)
         state.get("positions", {}).pop(symbol, None)
-        self.store.set_state("claude", state)
+        self.store.set_state(self.STATE, state)
         notify(f"Claude closed {symbol}", "Claude closed a trade. Tap to see it.", detail=reason, store=self.store)
         return {"done": True, "order_status": order.get("status")}
 
     def _call(self, name, a, guard, run_id, kind):
         if name in TRADING_TOOLS and kind == "review":
             return {"error": "the market is closed; no trading in the review"}, True
-        if name in TRADING_TOOLS and not self.broker.clock()["is_open"]:
+        if name in TRADING_TOOLS and not self.market_open():
             return {"error": "the market is closed"}, True
         try:
             if name == "look_up_prices":
@@ -363,7 +380,8 @@ class ClaudeTrader:
             if name == "close_position":
                 return self.close(a["symbol"], a["reason"], run_id), False
             if name == "write_journal":
-                self.store.insert("agent_journal", {"ts": now(), "kind": a["kind"], "text": a["text"][:4000]})
+                self.store.insert("agent_journal", {"ts": now(), "kind": a["kind"], "text": a["text"][:4000],
+                                                    "desk": self.DESK})
                 return {"saved": True}, False
             return {"error": f"unknown tool {name}"}, True
         except Exception as e:
@@ -373,25 +391,26 @@ class ClaudeTrader:
 
     def run(self, kind="check"):
         """Let Claude look and act. Saves the run (what it did, why, and what it cost) to agent_runs."""
-        spent = spent_today(self.store)
-        if spent >= self.s.agent_daily_spend:
+        spent = spent_today(self.store, self.DESK)
+        if spent >= self.daily_cap:
             return {"kind": kind, "status": "skipped", "summary": f"daily Claude budget used (${spent:.2f})"}
-        run = self.store.insert("agent_runs", {"ts": now(), "kind": kind, "status": "running", "cost": 0})
+        run = self.store.insert("agent_runs", {"ts": now(), "kind": kind, "status": "running", "cost": 0,
+                                               "desk": self.DESK})
         run_id = run["id"] if run else None
         account, positions = self.broker.account(), self.broker.positions()
-        state = self.store.get_state("claude")
+        state = self.store.get_state(self.STATE)
         if any(s not in positions for s in state.get("positions", {})):  # a stop or target filled at Alpaca
             state["positions"] = {s: p for s, p in state["positions"].items() if s in positions}
-            self.store.set_state("claude", state)
+            self.store.set_state(self.STATE, state)
         guard = self._guard(account, positions)
         messages = [{"role": "user", "content": [
             {"type": "text", "text": f"<context>\n{self.context(kind, account, positions, guard)}\n</context>"},
-            {"type": "text", "text": KIND_PROMPTS[kind]}]}]
+            {"type": "text", "text": self.KIND_PROMPTS[kind]}]}]
         actions, summary, status, cost, calls, tokens = [], "", "ok", 0.0, 0, [0, 0]
         try:
             while True:
                 response = self.client.beta.messages.create(
-                    model=self.model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
+                    model=self.model, max_tokens=16000, system=self.SYSTEM, tools=self.TOOLS, messages=messages,
                     output_config={"effort": "medium" if kind == "check" else "high"},
                     cache_control={"type": "ephemeral"},
                     betas=["server-side-fallback-2026-07-01"], fallbacks="default")
@@ -413,7 +432,7 @@ class ClaudeTrader:
                     calls += 1
                     if calls > MAX_TOOL_CALLS:
                         out, err = {"error": f"tool budget of {MAX_TOOL_CALLS} used; finish with a summary"}, True
-                    elif spent + cost >= self.s.agent_daily_spend:
+                    elif spent + cost >= self.daily_cap:
                         out, err = {"error": "daily Claude budget used; finish with a summary now"}, True
                     else:
                         out, err = self._call(b.name, b.input, guard, run_id, kind)
@@ -429,7 +448,7 @@ class ClaudeTrader:
         except Exception:
             summary, status = traceback.format_exc(limit=3)[-800:], "error"
         result = {"kind": kind, "status": status, "summary": summary[:4000], "actions": actions,
-                  "cost": round(cost, 4), "tokens_in": tokens[0], "tokens_out": tokens[1], "tool_calls": calls}
+                  "cost": round(cost, 6), "tokens_in": tokens[0], "tokens_out": tokens[1], "tool_calls": calls}
         self.store.update("agent_runs", {"id": run_id}, {k: v for k, v in result.items() if k != "kind"})
         return result
 
@@ -445,10 +464,10 @@ def proposals(store, limit=100):
     return rows
 
 
-def active_playbook(store):
+def active_playbook(store, desk="stocks"):
     from .desk import active
 
-    return active(store)
+    return [p for p in active(store) if (p.get("desk") or "stocks") == desk]
 
 
 def pending_proposals(store):

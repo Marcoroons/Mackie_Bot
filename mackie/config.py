@@ -31,6 +31,10 @@ EDITABLE = {
     "agent_daily_spend": ("Claude spend per day ($)", 0.5, 50),
     "max_exposure": ("Most invested at once", 0.25, 2.0),
     "max_trades_per_day": ("Claude trades per day", 1, 40),
+    "crypto_enabled": ("Crypto desk", None, None),
+    "crypto_daily_spend": ("Crypto desk spend per day ($)", 0.5, 20),
+    "crypto_max_trades": ("Crypto trades per day", 1, 20),
+    "research_per_day": ("Strategies tested per day", 10, 500),
     "risk_per_trade": ("Risk per trade", 0.0025, 0.03),
     "max_position_pct": ("Most in one position", 0.05, 0.5),
     "daily_loss_limit": ("Daily loss limit", 0.005, 0.05),
@@ -72,6 +76,25 @@ class Settings:
     agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
     max_exposure: float = field(default_factory=lambda: _float("MAX_EXPOSURE", 1.0))  # total positions / equity
     max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
+    trader_model: str = field(default_factory=lambda: _env("TRADER_MODEL", "claude-sonnet-5-5"))  # desks + chat
+
+    # Crypto desk (mackie/agent/crypto_desk.py): its own Alpaca paper account, checked around the clock
+    crypto_key: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_API_KEY"))
+    crypto_secret: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_SECRET_KEY"))
+    crypto_enabled: bool = field(default_factory=lambda: _env("CRYPTO_DESK", "true").lower() != "false")
+    crypto_every_minutes: int = field(default_factory=lambda: int(_env("CRYPTO_EVERY_MINUTES", 60)))
+    crypto_daily_spend: float = field(default_factory=lambda: _float("CRYPTO_DAILY_SPEND", 2.0))
+    crypto_max_trades: int = field(default_factory=lambda: int(_env("CRYPTO_MAX_TRADES", 6)))
+    crypto_symbols: tuple = ("BTC/USD", "ETH/USD", "SOL/USD", "LTC/USD", "BCH/USD", "LINK/USD", "AVAX/USD",
+                             "DOGE/USD", "DOT/USD", "UNI/USD", "AAVE/USD", "XRP/USD")
+
+    # Research factory (mackie/research/factory.py): strategies Claude designs per day, tested by the code
+    research_model: str = field(default_factory=lambda: _env("RESEARCH_MODEL", "claude-sonnet-5-5"))
+    research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 100)))
+
+    @property
+    def crypto_on(self):
+        return bool(self.crypto_enabled and self.crypto_key and self.crypto_secret and self.anthropic_key)
 
     @property
     def claude_share(self):

@@ -74,13 +74,17 @@ def _token(password, expires):
     return f"{expires}.{sig}"
 
 
-def create_app(settings=None, store=None, broker=None, data=None, coach_client=None):
+def create_app(settings=None, store=None, broker=None, data=None, coach_client=None, crypto=None):
     settings = settings or Settings()
     store = store or make_store(settings)
     if broker is None and settings.alpaca_key:
         from ..broker import AlpacaBroker
 
         broker = AlpacaBroker(settings)
+    if crypto is None and settings.crypto_key and settings.crypto_secret:
+        from ..crypto import CryptoBroker
+
+        crypto = CryptoBroker(settings.crypto_key, settings.crypto_secret, paper=settings.alpaca_paper)
     data = data or MarketData(settings.alpaca_key, settings.alpaca_secret)
     book, jobs = StrategyBook(store), Jobs()
     password = os.environ.get("DASHBOARD_PASSWORD", "")
@@ -308,7 +312,7 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
 
     @app.get("/api/claude", dependencies=guard)
     def get_claude():
-        return claude_page(store, settings.with_overrides(store), broker)
+        return claude_page(store, settings.with_overrides(store), broker, crypto)
 
     @app.put("/api/claude/instructions", dependencies=guard)
     def put_instructions(body: Instructions):
@@ -403,15 +407,15 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                 "history": (store.get_state("settings") or {}).get("history", [])[-10:]}
 
     def _show(k, v):
-        if k == "trading_enabled":
+        if k in ("trading_enabled", "crypto_enabled"):
             return "on" if v else "off"
         if k == "trader_mode":
             return TRADER_MODES.get(v, v)
         if k == "approval_mode":
             return APPROVAL_MODES.get(v, v)
-        if k == "agent_daily_spend":
+        if k in ("agent_daily_spend", "crypto_daily_spend"):
             return f"${v:g}"
-        if k == "max_trades_per_day":
+        if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day"):
             return f"{v:g}"
         return f"{v * 100:g}%"
 
@@ -423,7 +427,7 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             if k not in EDITABLE:
                 raise HTTPException(422, f"{k} can't be changed here.")
             label, low, high = EDITABLE[k]
-            if k == "trading_enabled":
+            if k in ("trading_enabled", "crypto_enabled"):
                 v = bool(v)
             elif k == "trader_mode":
                 if v not in TRADER_MODES:
@@ -435,7 +439,7 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                 v = float(v)
                 if not low <= v <= high:
                     raise HTTPException(422, f"{label} must be between {low:g} and {high:g}.")
-                if k == "max_trades_per_day":
+                if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day"):
                     v = int(v)
             old = saved.get(k, getattr(settings, k))
             if old != v:
@@ -460,6 +464,13 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                            "detail": "Connected: trades, reviews and chat on your phone" if tg and chat_id(store)
                            else "Send your bot /start and your app password to connect." if tg
                            else "Optional: add TELEGRAM_BOT_TOKEN on Railway (see README > Telegram)."}
+        out["crypto"] = {"ok": False, "detail": "Optional: add ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY "
+                                                "(a second paper account) on Railway to start the crypto desk."}
+        if crypto is not None:
+            try:
+                out["crypto"] = {"ok": True, "detail": f"Crypto desk account, ${crypto.account()['equity']:,.0f}"}
+            except Exception as e:
+                out["crypto"] = {"ok": False, "detail": f"Couldn't reach the crypto account: {type(e).__name__}"}
         if broker is not None:
             try:
                 account = broker.account()

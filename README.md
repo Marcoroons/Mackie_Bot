@@ -21,6 +21,8 @@ Not financial advice. This trades a paper account; nothing here should touch rea
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase > Project Settings > API (use the `service_role` key) | GitHub secrets and Streamlit secrets |
 | `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | GitHub secrets and Streamlit secrets (for the day trading chat) |
 | `DASHBOARD_PASSWORD` | Make one up | Streamlit secrets only |
+| `ALPACA_CRYPTO_API_KEY`, `ALPACA_CRYPTO_SECRET_KEY` (optional) | A second Alpaca paper account, for the crypto desk | Railway |
+| `TELEGRAM_BOT_TOKEN` (optional) | @BotFather in Telegram | Railway |
 
 Alpaca's free plan covers price data and news, so no separate news or price API is needed. The news bot uses `claude-opus-5-5` by default; set a `CLAUDE_MODEL` environment variable to change it.
 
@@ -85,6 +87,25 @@ Then just write to it like a trading partner. Commands: `/status` (account, posi
 **On your phone.** Open the Vercel address in Safari or Chrome and choose Add to Home Screen. Mackie then opens like an app, straight to the Claude page. Telegram (above) is the best way to get alerts. Without it, alerts can go to the free [ntfy](https://ntfy.sh) app: subscribe to a long random topic name, then add `NTFY_TOPIC` (that name) and `APP_URL` (your Vercel address) on Railway. ntfy alerts never include trade details, because anyone who knows the topic name can read them.
 
 After updating, run `sql/schema.sql` in Supabase again: it adds the `agent_runs`, `agent_journal` and `agent_proposals` tables and a `details` column on `orders`.
+
+## Desks and the research factory
+
+Claude runs two desks, each with its own paper account, safety net, journal and daily spend cap. Both use `claude-sonnet-5-5` by default (`TRADER_MODEL`); the news bot and the lab keep `CLAUDE_MODEL`.
+
+- **Stocks desk:** the main account. US stocks and ETFs in market hours, as described above.
+- **Crypto desk** (`mackie/agent/crypto_desk.py`): a second Alpaca paper account that trades crypto around the clock. It writes a plan each UTC day, checks every hour (`CRYPTO_EVERY_MINUTES`) and reviews the day before. It is long only, because Alpaca can't short crypto, and limited to the coins in `Settings.crypto_symbols`. Alpaca can't attach a stop to a crypto order, so the worker checks every stop and target each minute. If the worker is down, nothing protects those positions until it's back. Its spend cap is `CRYPTO_DAILY_SPEND` (default $2) and its trade limit `CRYPTO_MAX_TRADES` (default 6). Turn it off with Settings > Crypto desk.
+
+  To start it: open a second paper account in the Alpaca dashboard (if your login only allows one, sign up a second Alpaca login), make sure crypto trading is on for it, create its API keys, and add them on Railway as `ALPACA_CRYPTO_API_KEY` and `ALPACA_CRYPTO_SECRET_KEY`.
+
+**Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 100, model `RESEARCH_MODEL`). The batch is ten requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies join the stocks desk's playbook automatically, and you get a Telegram message. You can pause them on the Claude page.
+
+**Daily report** (`mackie/report.py`). Every morning after `REPORT_HOUR_UTC` (default 12, about 7 to 8am in New York) the worker sends one Telegram message covering both desks against SPY and BTC, the trades, each desk's review, last night's research and the Claude spend. The same report sits at the top of the Claude page, and `/report` in Telegram sends it again. The code writes it, so it costs nothing.
+
+**Optimising near-misses** (`mackie/research/optimise.py`). Every strategy tested is kept, with the rule it failed. A near-miss (validation Sharpe within 15% of SPY's, but failed a rule) is worked on two ways. First, each night before the batch, the code tunes its settings one at a time, keeping a change only if it helps on the 1995-2012 training years, and tests the best tuned version like a new strategy. Second, up to 30% of the batch asks Claude to improve specific near-misses, showing it each one's recipe, scores and why it failed. Improved versions link to the strategy they came from, count towards the luck check like everything else, and only touch the locked 2020+ test if they pass every other rule. Strategies that already failed the locked test aren't re-tuned, since that would fit them to it.
+
+**Rerun `sql/schema.sql`** after updating: it adds a `desk` column to `agent_runs` and `agent_journal`, plus `cost` and `batch_id` to `research_rounds`.
+
+Rough Claude cost of this setup: about $110 a month. The stocks desk on Sonnet costs about $1.50 per trading day, the crypto desk about $1.70 a day, chat about $0.50 a day and research about $0.40 a day.
 
 ## Dashboard pages
 

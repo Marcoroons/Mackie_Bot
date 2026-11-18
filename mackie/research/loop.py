@@ -30,6 +30,20 @@ def _passes_validation(t):
     return bool(v) and v["sharpe"] > v["spy_sharpe"] and (t.get("dsr") or 0) >= MIN_DSR
 
 
+def why_failed(t):
+    """Which rule a trial failed: no_result, validation, dsr, robust or holdout (None if it was promoted)."""
+    if t.get("failed_at") or t.get("status") == "promoted":
+        return t.get("failed_at")
+    v = t.get("validation")
+    if not v:
+        return "no_result"
+    if t.get("status") == "failed_holdout":
+        return "holdout"
+    if v["sharpe"] <= v["spy_sharpe"]:
+        return "validation"
+    return "dsr" if (t.get("dsr") or 0) < MIN_DSR else "robust"
+
+
 def _robust(recipe, close, base_sharpe):
     for factor in (0.8, 1.2):
         v = engine.evaluate(engine.nudge(recipe, factor), close)["validation"]
@@ -39,25 +53,34 @@ def _robust(recipe, close, base_sharpe):
 
 
 def run_round(store, researcher, close, count=8):
+    """One round, right now (python -m mackie research). The worker uses the batch factory instead."""
     trials = store.rows("research_trials")
     rounds = store.rows("research_rounds", order="id", desc=True, limit=5)
     notes = [r["notes"] for r in rounds if r.get("notes")]
     proposal = researcher.propose(trials, len(trials), notes, count)
     if proposal is None:
         return None
-    round_row = store.insert("research_rounds", {"ts": now(), "model": researcher.model, "notes": proposal.notes})
+    return score(store, close, [(r.name, r.hypothesis, to_dict(r)) for r in proposal.recipes],
+                 {"model": researcher.model, "notes": proposal.notes})
+
+
+def score(store, close, recipes, round_info):
+    """Backtests new recipes [(name, hypothesis, recipe dict[, parent trial id, origin])], saves them as one round
+    and promotes the ones that pass every rule. Every trial is kept, with the rule it failed. Returns the new trials."""
+    trials = store.rows("research_trials")
+    round_row = store.insert("research_rounds", {"ts": now(), **round_info})
     round_id = round_row["id"] if round_row else None
 
     seen = {_key(t["recipe"]) for t in trials}
     new = []
-    for r in proposal.recipes:
-        recipe = to_dict(r)
+    for name, hypothesis, recipe, *extra in recipes:
         if not recipe["universe"] or not recipe["signals"] or _key(recipe) in seen:
             continue
         seen.add(_key(recipe))
         scores = engine.evaluate(recipe, close)
-        new.append({"round_id": round_id, "ts": now(), "name": r.name, "hypothesis": r.hypothesis, "recipe": recipe,
-                    "train": scores["train"], "validation": scores["validation"], "status": "tested"})
+        new.append({"round_id": round_id, "ts": now(), "name": name, "hypothesis": hypothesis, "recipe": recipe,
+                    "train": scores["train"], "validation": scores["validation"], "status": "tested",
+                    "parent_id": extra[0] if extra else None, "origin": extra[1] if len(extra) > 1 else "claude"})
 
     # Deflate every validation Sharpe by the total number of trials and how spread out their Sharpes are
     everything = trials + new
@@ -70,7 +93,10 @@ def run_round(store, researcher, close, count=8):
             h = t["holdout"]
             beat = h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
             t["status"] = "promoted" if beat else "failed_holdout"
-        store.insert("research_trials", t)
+        t["failed_at"] = why_failed(t)
+        row = store.insert("research_trials", t)
+        if row and row.get("id"):
+            t["id"] = row["id"]
     print(f"round {round_id}: {len(new)} new recipes, {sum(t['status'] == 'promoted' for t in new)} promoted")
     return new
 

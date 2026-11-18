@@ -31,7 +31,8 @@ Your job here:
   text, so keep what still applies).
 - If he wants you to act now, use run_check_now: it runs a full check with the trading tools.
 
-You don't place trades from this chat. The code's safety net (position cap, loss per trade, total invested, daily
+There are two desks: stocks (US stocks and ETFs, market hours) and crypto (its own account, around the clock,
+long only). Save each strategy to the desk that will run it. You don't place trades from this chat. The code's safety net (position cap, loss per trade, total invested, daily
 trade limit, daily loss and drawdown stops) applies to every trade and you can't change it.
 
 Write like a person in a chat: short, plain English, no headings. A few sentences unless he asks for detail."""
@@ -49,6 +50,7 @@ TOOLS = [
      "Active strategies are traded at every check.",
      "input_schema": {"type": "object", "properties": {
          "id": {"type": "integer", "description": "Only to update an existing strategy."},
+         "desk": {"type": "string", "enum": ["stocks", "crypto"], "description": "Which desk runs it."},
          "name": {"type": "string"},
          "rules": {"type": "string", "description": "Setup, entry, size, stop, target or exit, and when it's off."},
          "symbols": {"type": "array", "items": {"type": "string"}, "description": "Empty means any."},
@@ -135,7 +137,8 @@ class Desk:
             if name == "save_strategy":
                 book = playbook(self.store)
                 fields = {"name": a["name"][:80], "rules": a["rules"][:3000], "hold": a["hold"], "why": a["why"][:600],
-                          "symbols": [x.upper() for x in a.get("symbols") or []][:20], "updated": now().isoformat()}
+                          "symbols": [x.upper() for x in a.get("symbols") or []][:20], "updated": now().isoformat(),
+                          "desk": a.get("desk") or "stocks"}
                 s = next((x for x in book if x["id"] == a.get("id")), None) if a.get("id") else None
                 if s:
                     s.update(fields)
@@ -175,7 +178,7 @@ class Desk:
         while True:
             try:
                 response = self.client.beta.messages.create(
-                    model=self.s.claude_model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
+                    model=self.s.trader_model, max_tokens=16000, system=SYSTEM, tools=TOOLS, messages=messages,
                     output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
                     betas=["server-side-fallback-2026-07-01"], fallbacks="default")
             except anthropic.APIStatusError as e:
@@ -184,7 +187,7 @@ class Desk:
             except anthropic.APIConnectionError:
                 reply, failed = "Couldn't reach Claude. Try again in a minute.", True
                 break
-            cost += cost_of(self.s.claude_model, response.usage)
+            cost += cost_of(self.s.trader_model, response.usage)
             messages.append({"role": "assistant",
                              "content": [b.model_dump(mode="json", exclude_none=True) for b in response.content]})
             out_text = "\n\n".join(b.text for b in response.content if b.type == "text")

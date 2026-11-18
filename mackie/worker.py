@@ -6,7 +6,12 @@
 - While it's closed: records an account snapshot every 30 minutes.
 - Claude, when it's the trader (TRADER_MODE, or Settings > Who trades): a plan at the first check of the day, a
   check every AGENT_EVERY_MINUTES while the market is open, and a review after the close (mackie/agent/trader.py).
-- Once a night (after RESEARCH_HOUR_UTC, default 6): one Claude research round, then precomputes the dashboards.
+- The crypto desk (its own account, when ALPACA_CRYPTO_API_KEY is set): stops and targets checked every loop, a
+  plan each UTC day, a check every CRYPTO_EVERY_MINUTES and a review of the day before (mackie/agent/crypto_desk.py).
+- Once a night (after RESEARCH_HOUR_UTC, default 6): tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
+  strategies and precomputes the dashboards. When the batch is done (usually within the hour) the worker
+  backtests every strategy in it (mackie/research/factory.py).
+- Once a day (after REPORT_HOUR_UTC, default 12): the daily report on Telegram and the Claude page (mackie/report.py).
 - Every loop writes a heartbeat, so GitHub's scheduled runs stand down while the worker is alive.
 """
 import os
@@ -26,23 +31,33 @@ def worker_alive(store):
     return bool(beat) and now() - datetime.fromisoformat(beat) < HEARTBEAT_FRESH
 
 
+def _closes():
+    from . import history
+    from .research import engine
+
+    return history.yahoo_closes(engine.UNIVERSE)
+
+
 def nightly(settings, store):
+    try:  # tune near-misses first (free, code only) so tonight's batch sees how the tuned versions did
+        from .research.optimise import tune
+
+        tune(store, _closes())
+    except Exception:
+        print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:
         try:
-            from . import history
-            from .research import engine
-            from .research.loop import run_round
-            from .research.researcher import Researcher
+            from .research.factory import submit
 
-            run_round(store, Researcher(settings), history.yahoo_closes(engine.UNIVERSE))
+            submit(store, settings)
         except Exception:
-            print(f"research round failed\n{traceback.format_exc(limit=3)}")
+            print(f"research batch failed\n{traceback.format_exc(limit=3)}")
     from .precompute import run
 
     run(settings, store)
 
 
-def step(settings, broker, store, scorer, state, clock=None):
+def step(settings, broker, store, scorer, state, clock=None, crypto=None):
     """One pass of the loop. `state` carries what's been done between passes. Returns what ran."""
     ran = []
     t = clock or datetime.now(timezone.utc)
@@ -69,12 +84,38 @@ def step(settings, broker, store, scorer, state, clock=None):
                 ran.append(f"claude:{result.get('kind')}")
         except Exception:
             print(f"claude run failed\n{traceback.format_exc(limit=5)}")
+    if crypto is not None and live.crypto_on:
+        try:
+            from .agent.crypto_desk import run_due as crypto_due
+
+            result = crypto_due(live, crypto, store)
+            if result.get("kind") or result.get("closed"):
+                print(f"{t:%H:%M:%S} crypto: {result.get('kind')} {result.get('status', '')} "
+                      f"closed={result.get('closed')} {str(result.get('summary', ''))[:200]}")
+                ran.append(f"crypto:{result.get('kind')}")
+        except Exception:
+            print(f"crypto desk failed\n{traceback.format_exc(limit=5)}")
+    if settings.anthropic_key:
+        try:
+            from .research.factory import collect
+
+            if collect(store, live, _closes) is not None:
+                ran.append("research")
+        except Exception:
+            print(f"research collect failed\n{traceback.format_exc(limit=3)}")
+    try:
+        from .report import send_due
+
+        if send_due(store, live, crypto, int(os.environ.get("REPORT_HOUR_UTC", "12")), t):
+            ran.append("report")
+    except Exception:
+        print(f"daily report failed\n{traceback.format_exc(limit=3)}")
     hour = int(os.environ.get("RESEARCH_HOUR_UTC", "6"))
     today = t.date().isoformat()
     if t.hour >= hour and state.get("last_nightly") != today:
         state["last_nightly"] = today
         store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "last_nightly": today})
-        nightly(settings, store)
+        nightly(live, store)
         ran.append("nightly")
     return ran
 
@@ -82,11 +123,16 @@ def step(settings, broker, store, scorer, state, clock=None):
 def run(settings, broker, store, scorer):
     every = int(os.environ.get("TICK_SECONDS", "60"))
     state = {}
+    crypto = None
+    if settings.crypto_key and settings.crypto_secret:
+        from .crypto import CryptoBroker
+
+        crypto = CryptoBroker(settings.crypto_key, settings.crypto_secret, paper=settings.alpaca_paper)
     print(f"worker started: ticking every {every}s while the market is open"
           + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new buys)"))
     while True:
         try:
-            step(settings, broker, store, scorer, state)
+            step(settings, broker, store, scorer, state, crypto=crypto)
         except Exception:
             print(f"worker step failed\n{traceback.format_exc(limit=5)}")
         time.sleep(every)
