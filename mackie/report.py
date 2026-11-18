@@ -98,7 +98,12 @@ def build(store, settings, crypto=None):
                      f"versions of near-misses; {len(near_misses(trials, 10_000))} near-misses left to optimise.")
     else:
         lines.append("Research: no batch finished in the last day.")
-    lines.append("New in the playbook: " + ", ".join(promoted) if promoted else "Nothing new passed every test.")
+    lines.append("New on the paper desk: " + ", ".join(promoted) if promoted else "Nothing new passed every test.")
+    from .paper import pipeline
+
+    p = pipeline(store)
+    lines.append(f"Paper desk: {p['on_paper']} running as coded, {p['awaiting']} waiting for your decision, "
+                 f"{p['graduated']} approved.")
 
     runs = store.recent("agent_runs", since=since, limit=2000)
     cost = {d: sum(float(r.get("cost") or 0) for r in runs if (r.get("desk") or "stocks") == d) for d in ("stocks", "crypto")}

@@ -474,9 +474,9 @@ $("#aperiod").onclick = e => { const b = e.target.closest("[data-d]"); if (!b) r
 const KIND = {open: "Planned the day", check: "Checked the market", review: "Reviewed the day"};
 const runTitle = r => `${r.desk === "crypto" ? "Crypto: " : ""}${KIND[r.kind] || r.kind}`;
 function cryptoCard(k) {
-  if (!k.configured) return `<div class="card"><h3 style="margin-bottom:4px">Crypto desk</h3><div class="empty">Off. Add a second Alpaca paper account's keys on Railway (ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY) to start it.</div></div>`;
+  if (!k.configured) return `<div class="card"><h3 style="margin-bottom:4px">Crypto desk</h3><div class="empty">Off. It needs the Alpaca keys on Railway for crypto prices.</div></div>`;
   const a = k.account;
-  return `<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">Crypto desk ${info("Claude trades crypto in its own paper account, around the clock: a plan each day (UTC), a check every hour, and a review of the day before. Long only. The code checks every stop and target each minute.")}</h3><span class="pill ${k.on ? "g" : "a"}">${k.on ? "On" : "Off"}</span></div>
+  return `<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">Crypto desk ${info((k.simulated ? "A simulated paper account kept by Mackie, priced from Alpaca's live crypto trades, with a 0.25% fee and a 0.1% spread on each trade. " : "") + "Claude trades crypto in its own paper account, around the clock: a plan each day (UTC), a check every hour, and a review of the day before. Long only. The code checks every stop and target each minute.")}</h3><span class="pill ${k.on ? "g" : "a"}">${k.on ? "On" : "Off"}</span></div>
     ${a ? `<div class="mini"><div><div class="k">Account</div><div class="v">${money(a.equity)}</div></div><div><div class="k">Today</div><div class="v ${tone(a.today_pct)}">${a.today_pct == null ? "-" : `${a.today_pct >= 0 ? "+" : ""}${num(a.today_pct, 2)}%`}</div></div><div><div class="k">Cost today</div><div class="v">$${num(k.spend.today)}</div></div></div>` : k.error ? `<div class="err">Couldn't read the crypto account.</div>` : ""}
     ${k.plan ? `<div class="bubble plain">${md(k.plan.text)}</div>` : ""}
     ${k.positions.length ? k.positions.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${num(p.qty, 4)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
@@ -487,6 +487,19 @@ function reportCard(r) {
   const [title, ...rest] = r.text.split("\n");
   return `<div class="card"><h3 style="margin-bottom:4px">${esc(title)} ${info("Every morning: both desks against SPY and BTC, the trades, each desk's review, last night's research and what Claude cost. Also sent to Telegram (send /report to get it again).")}</h3>
     <div class="desc" style="white-space:pre-wrap">${esc(rest.join("\n").trim())}</div></div>`;
+}
+const PAPER_PILL = {awaiting: ["g", "Your decision"], paper: ["m", "On paper"], graduated: ["g", "Approved"], retired: ["r", "Retired"], declined: ["r", "Declined"]};
+const ppct = v => v == null ? "-" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+function paperCard(p) {
+  const f = p.pipeline;
+  const rows = p.strategies.map(x => `<div class="version" style="flex-direction:column;gap:6px" data-paper="${x.id}">
+      <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(x.name)}</b><span class="pill ${PAPER_PILL[x.status][0]}">${PAPER_PILL[x.status][1]}</span></div>
+      <div class="desc">${cap(x.kind)} · month ${x.months} of ${x.months_needed} · ${x.trades} of ${x.trades_needed} trades · ${ppct(x.growth)} on paper${x.band ? ` (backtest expected ${ppct(x.band.low)} to ${ppct(x.band.high)}, ${x.in_range ? "inside" : "outside"} that range)` : ""}</div>
+      ${x.reason ? `<div class="hint">${esc(x.reason)}</div>` : ""}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}
+      ${x.status === "awaiting" ? `<div style="display:flex;gap:8px"><button class="btn primary" data-paper-decide="1">Approve</button><button class="btn" data-paper-decide="0">Decline</button></div>` : ""}</div>`).join("");
+  return `<div class="card"><h3 style="margin-bottom:4px">Paper desk ${info("Strategies that passed every research test run here exactly as coded, each in its own $100,000 paper book, scored every night on the day's prices. Swing strategies need 6 months and day strategies 3 (change it in Settings), then you approve or decline. A strategy that falls more than 1.5 times its worst backtest drop is retired automatically.")}</h3>
+    <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
+    ${rows || `<div class="empty">Nothing on paper yet. Strategies arrive here when they pass every research test.</div>`}</div>`;
 }
 function researchCard(r) {
   const last = r.last;
@@ -580,6 +593,7 @@ async function renderClaude() {
           <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month${c.crypto.on ? ` · stocks $${num(c.spend.stocks)}, crypto $${num(c.spend.crypto)}` : ""}</div></div></div>
       </div>
       ${cryptoCard(c.crypto)}
+      ${paperCard(c.paper)}
       ${researchCard(c.research)}
       <div class="card"><h3 style="margin-bottom:4px">Stock positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
         ${pos.length ? pos.map(p => `<div class="version" style="flex-direction:column;gap:4px"><div style="display:flex;width:100%;gap:8px"><b style="flex:1">${esc(p.symbol)} <span class="m" style="font-weight:500">${p.side} ${Math.abs(p.qty)}</span></b><b class="${tone(p.pl)}">${money(p.pl)}</b></div>
@@ -600,6 +614,13 @@ $("#claude-body").addEventListener("click", async e => {
   const ps = e.target.closest("[data-play-status]");
   if (ps) {
     try { await api(`/playbook/${ps.closest("[data-play]").dataset.play}`, {method: "POST", body: {status: ps.dataset.playStatus}}); toast({active: "Claude runs it from the next check.", paused: "Paused.", retired: "Retired."}[ps.dataset.playStatus]); }
+    catch (err) { toast(err.message); }
+    return renderClaude();
+  }
+  const pd = e.target.closest("[data-paper-decide]");
+  if (pd) {
+    const approve = pd.dataset.paperDecide === "1";
+    try { await api(`/paper/${pd.closest("[data-paper]").dataset.paper}`, {method: "POST", body: {approve, note: ""}}); toast(approve ? "Approved: marked ready for real money, small size first." : "Declined and retired."); }
     catch (err) { toast(err.message); }
     return renderClaude();
   }
@@ -644,6 +665,10 @@ async function renderSettings() {
                 max_trades_per_day: "Most new trades Claude may open in one day, so it can't overtrade.",
                 crypto_daily_spend: "The crypto desk stops checking for the day once its API calls have cost this much. The code still checks its stops every minute.",
                 crypto_max_trades: "Most new crypto trades in one day.",
+                graduate_months_day: "Months a day-trading strategy runs on paper before you're asked to approve it.",
+                graduate_months_swing: "Months a swing strategy runs on paper before you're asked to approve it.",
+                graduate_trades_day: "Fewest paper trades a day-trading strategy needs before you're asked about it.",
+                graduate_trades_swing: "Fewest paper trades a swing strategy needs before you're asked about it.",
                 research_per_day: "How many strategies Claude designs each night for the code to backtest. About $0.40 per 100 on Sonnet, sent as one half-price batch."};
   const slider = (k, step, wrap) => { const l = s.limits[k], v = s.values[k];
     return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${fmtSetting(k, v)}</span></label>
@@ -665,9 +690,9 @@ async function renderSettings() {
           <div class="seg" style="width:max-content" id="approval-mode">${Object.keys(s.approval_modes).map(k => `<button data-approval="${k}" class="${s.values.approval_mode === k ? "on" : ""}">${{ask: "Ask me first", auto: "On its own"}[k]}</button>`).join("")}</div></div>
         <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
       </div>
-      <div class="card set"><h3>Crypto desk and research</h3>
-        <div class="toggle-row"><div class="f"><b>Crypto desk</b><div class="desc" style="margin-top:2px">${s.connections.crypto?.ok ? "Claude trades crypto in its own paper account, around the clock. Long only; the code checks stops every minute." : "Needs a second Alpaca paper account: add ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY on Railway."}</div></div><button class="switch ${s.values.crypto_enabled ? "on" : ""}" id="crypto-on"></button></div>
-        <div id="desk-limits">${slider("crypto_daily_spend", 0.5)}${slider("crypto_max_trades", 1)}${slider("research_per_day", 10)}</div>
+      <div class="card set"><h3>Crypto desk, research and paper</h3>
+        <div class="toggle-row"><div class="f"><b>Crypto desk</b><div class="desc" style="margin-top:2px">${s.connections.crypto?.ok ? "Claude trades crypto in its own paper account, around the clock. Long only; the code checks stops every minute." : "Needs the Alpaca keys on Railway for crypto prices."}</div></div><button class="switch ${s.values.crypto_enabled ? "on" : ""}" id="crypto-on"></button></div>
+        <div id="desk-limits">${slider("crypto_daily_spend", 0.5)}${slider("crypto_max_trades", 1)}${slider("research_per_day", 10)}${slider("graduate_months_swing", 1)}${slider("graduate_months_day", 1)}${slider("graduate_trades_swing", 5)}${slider("graduate_trades_day", 10)}</div>
       </div>
       <div class="card set"><h3>Trading</h3>
         <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new trades at once. Open positions keep their stops and can still be closed.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>
@@ -691,7 +716,8 @@ $("#settings-body").addEventListener("click", e => {
 });
 function fmtSetting(k, v) {
   if (k === "agent_daily_spend" || k === "crypto_daily_spend") return `$${Number(v).toFixed(2)}`;
-  if (["max_trades_per_day", "crypto_max_trades", "research_per_day"].includes(k)) return `${v}`;
+  if (["max_trades_per_day", "crypto_max_trades", "research_per_day", "graduate_trades_day", "graduate_trades_swing"].includes(k)) return `${v}`;
+  if (k.startsWith("graduate_months")) return `${v} months`;
   return `${(v * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
 }
 $("#save-settings").onclick = async () => {

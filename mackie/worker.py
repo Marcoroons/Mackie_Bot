@@ -8,7 +8,7 @@
   check every AGENT_EVERY_MINUTES while the market is open, and a review after the close (mackie/agent/trader.py).
 - The crypto desk (its own account, when ALPACA_CRYPTO_API_KEY is set): stops and targets checked every loop, a
   plan each UTC day, a check every CRYPTO_EVERY_MINUTES and a review of the day before (mackie/agent/crypto_desk.py).
-- Once a night (after RESEARCH_HOUR_UTC, default 6): tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
+- Once a night (after RESEARCH_HOUR_UTC, default 6, after the US close): scores the paper desk (mackie/paper.py), tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
   strategies and precomputes the dashboards. When the batch is done (usually within the hour) the worker
   backtests every strategy in it (mackie/research/factory.py).
 - Once a day (after REPORT_HOUR_UTC, default 12): the daily report on Telegram and the Claude page (mackie/report.py).
@@ -39,12 +39,24 @@ def _closes():
 
 
 def nightly(settings, store):
-    try:  # tune near-misses first (free, code only) so tonight's batch sees how the tuned versions did
-        from .research.optimise import tune
-
-        tune(store, _closes())
+    try:
+        close = _closes()
     except Exception:
-        print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
+        close = None
+        print(f"price history failed\n{traceback.format_exc(limit=3)}")
+    if close is not None:
+        try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
+            from .paper import update
+
+            update(store, settings, close)
+        except Exception:
+            print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+        try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
+            from .research.optimise import tune
+
+            tune(store, close)
+        except Exception:
+            print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:
         try:
             from .research.factory import submit
@@ -120,14 +132,33 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
     return ran
 
 
+def agreed_limits(store):
+    """Once: marco's limits from 2026-11-18 (each trade risks at most 1%, everything stops after a 7% drop) replace
+    looser values saved earlier on the Settings page. They can be changed there again afterwards."""
+    saved = store.get_state("settings") or {}
+    if saved.get("limits_agreed"):
+        return []
+    changes = []
+    for key, cap, label in (("max_drawdown", 0.07, "Biggest allowed drop"), ("risk_per_trade", 0.01, "Risk per trade")):
+        if saved.get(key) is not None and float(saved[key]) > cap:
+            changes.append(f"{label}: {float(saved[key]):.0%} to {cap:.0%} (limits agreed with marco)")
+            saved[key] = cap
+    saved["limits_agreed"] = now().date().isoformat()
+    if changes:
+        saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
+    store.set_state("settings", saved)
+    return changes
+
+
 def run(settings, broker, store, scorer):
     every = int(os.environ.get("TICK_SECONDS", "60"))
     state = {}
     crypto = None
-    if settings.crypto_key and settings.crypto_secret:
-        from .crypto import CryptoBroker
+    from .crypto import make_crypto
 
-        crypto = CryptoBroker(settings.crypto_key, settings.crypto_secret, paper=settings.alpaca_paper)
+    agreed_limits(store)
+
+    crypto = make_crypto(settings, store)
     print(f"worker started: ticking every {every}s while the market is open"
           + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new buys)"))
     while True:

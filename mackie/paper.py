@@ -1,0 +1,182 @@
+"""The paper desk: strategies that passed research run here exactly as coded, each in its own paper book.
+
+A strategy that passes every research test (mackie/research/factory.py) joins the paper desk instead of being
+handed to Claude. Every night, after the US close, the code runs each strategy's recipe through the same engine
+that backtested it (mackie/research/engine.py) on the new day's prices, with a higher trading cost than the
+backtest (paper fills are kinder than real ones). So paper results test exactly the strategy that was tested.
+Each strategy gets its own $100,000 book, so its results are its own.
+
+Gates, all in code:
+- Graduation: at least GRADUATE_MONTHS_SWING months (6) for swing strategies, GRADUATE_MONTHS_DAY (3) for day
+  strategies, and at least the minimum number of trades. Then marco decides: an Approve / Decline message on
+  Telegram and on the Claude page. Nothing graduates on its own.
+- In range: the backtest says what a stretch this long usually looks like (the 5th to 95th percentile of every
+  stretch of the same length before paper trading started). Paper results outside that are flagged at approval.
+- Decay: a strategy whose paper drop is more than 1.5 times its worst backtest drop is retired, with a message.
+"""
+import numpy as np
+
+from .store import now
+
+STATE = "paper_desk"
+BOOK = 100_000.0
+PAPER_COST = 0.001  # per unit traded: twice the backtest's, for slippage
+DECAY = 1.5
+KINDS = {"swing": ("graduate_months_swing", "graduate_trades_swing"), "day": ("graduate_months_day", "graduate_trades_day")}
+
+
+def strategies(store):
+    return (store.get_state(STATE) or {}).get("strategies", [])
+
+
+def _save(store, items):
+    state = store.get_state(STATE) or {}
+    store.set_state(STATE, {**state, "strategies": items})
+
+
+def add(store, trial, kind="swing"):
+    """Puts a strategy that passed research on the paper desk (once per trial). Returns it."""
+    items = strategies(store)
+    found = next((s for s in items if trial.get("id") and s.get("trial_id") == trial.get("id")), None)
+    if found:
+        return found
+    v, h = trial.get("validation") or {}, trial.get("holdout") or {}
+    item = {"id": max([s["id"] for s in items] or [0]) + 1, "trial_id": trial.get("id"), "name": trial["name"][:80],
+            "kind": kind, "recipe": trial["recipe"], "hypothesis": trial.get("hypothesis"), "status": "paper",
+            "started": now().date().isoformat(), "added": now().isoformat(),
+            "research": {"validation_sharpe": v.get("sharpe"), "holdout_sharpe": h.get("sharpe"),
+                         "spy_sharpe": h.get("spy_sharpe")}}
+    _save(store, items + [item])
+    return item
+
+
+def needs(settings, kind):
+    months, trades = KINDS.get(kind, KINDS["swing"])
+    return int(getattr(settings, months)), int(getattr(settings, trades))
+
+
+def _band(net, start, days):
+    """5th and 95th percentile of the backtest's growth over every stretch of `days` trading days before `start`."""
+    past = net[net.index < start]
+    if days < 5 or len(past) < days + 250:
+        return None
+    growth = np.exp(np.log1p(past).rolling(days).sum()) - 1
+    growth = growth.dropna()
+    return {"low": float(growth.quantile(0.05)), "high": float(growth.quantile(0.95))}
+
+
+def _worst_drop(r):
+    equity = (1 + r).cumprod()
+    return float((equity / equity.cummax() - 1).min()) if len(r) else 0.0
+
+
+def evaluate(item, close):
+    """Runs the recipe on every price so far and scores the days since it started paper trading."""
+    import pandas as pd
+
+    from .research import engine
+
+    net, held = engine.returns(item["recipe"], close, cost=PAPER_COST)
+    start = pd.Timestamp(item["started"])
+    fwd, held_fwd = net[net.index > start], held[held.index > start]
+    days = len(fwd)
+    equity = BOOK * (1 + fwd).cumprod()
+    trades = int((held_fwd.diff().abs() > 0.01).sum().sum()) if days > 1 else 0
+    growth = float(equity.iloc[-1] / BOOK - 1) if days else 0.0
+    band = _band(net, start, days)
+    past = net[net.index < start]
+    last = held.iloc[-1] if len(held) else None
+    return {"days": days, "trades": trades, "growth": growth,
+            "sharpe": float(fwd.mean() / fwd.std() * np.sqrt(252)) if days >= 20 and fwd.std() > 0 else None,
+            "worst_drop": _worst_drop(fwd), "backtest_worst_drop": _worst_drop(past), "band": band,
+            "in_range": None if band is None else band["low"] <= growth <= band["high"],
+            "equity": [[d.date().isoformat(), round(float(e), 2)] for d, e in equity.tail(260).items()],
+            "holdings": {} if last is None else {k: round(float(v), 3) for k, v in last.items() if abs(v) > 0.001},
+            "as_of": fwd.index[-1].date().isoformat() if days else None}
+
+
+def months_since(started, today):
+    from datetime import date
+
+    a, b = date.fromisoformat(started), today
+    return (b.year - a.year) * 12 + (b.month - a.month) - (1 if b.day < a.day else 0)
+
+
+def update(store, settings, close, today=None):
+    """Tonight's run: scores every strategy on paper, retires decayed ones and asks marco about graduates.
+    Returns [(strategy, what happened)] for anything that changed status."""
+    from .notify import notify
+
+    today = today or now().date()
+    items, changed = strategies(store), []
+    for s in items:
+        if s["status"] not in ("paper", "awaiting"):
+            continue
+        try:
+            stats = evaluate(s, close)
+        except Exception as e:  # a recipe the engine can't run any more shouldn't stop the others
+            s["error"] = str(e)[:200]
+            continue
+        s.pop("error", None)
+        s["stats"] = stats
+        months, min_trades = needs(settings, s["kind"])
+        s["months"] = months_since(s["started"], today)
+        bt_drop = stats["backtest_worst_drop"]
+        if bt_drop < 0 and stats["worst_drop"] < DECAY * bt_drop:
+            s.update(status="retired", decided=now().isoformat(),
+                     reason=f"Fell {-stats['worst_drop']:.1%} on paper, more than 1.5x its worst backtest drop "
+                            f"({-bt_drop:.1%}).")
+            changed.append((s, "retired"))
+            notify(f"Paper strategy retired: {s['name']}", "A paper strategy was retired. Tap to see why.",
+                   detail=s["reason"], store=store)
+        elif s["status"] == "paper" and s["months"] >= months and stats["trades"] >= min_trades:
+            s["status"] = "awaiting"
+            changed.append((s, "awaiting"))
+            notify(f"Ready to graduate: {s['name']}", "A paper strategy is ready for your decision.",
+                   detail=describe(s), buttons=[[("Approve", f"grad-yes:{s['id']}"), ("Decline", f"grad-no:{s['id']}")]],
+                   store=store)
+    _save(store, items)
+    state = store.get_state(STATE) or {}
+    store.set_state(STATE, {**state, "last_run": today.isoformat()})
+    return changed
+
+
+def describe(s):
+    """The approval message: how it did on paper against what the backtest said to expect."""
+    st = s.get("stats") or {}
+    band = st.get("band")
+    lines = [f"{s['name']} ({s['kind']}) has been on paper for {s.get('months', 0)} months: "
+             f"{st.get('growth', 0):+.1%}, {st.get('trades', 0)} trades, worst drop {-st.get('worst_drop', 0):.1%}."]
+    if band:
+        verdict = "inside" if st.get("in_range") else "OUTSIDE"
+        lines.append(f"The backtest expected {band['low']:+.1%} to {band['high']:+.1%} over a stretch this long, so "
+                     f"paper is {verdict} that range.")
+    if st.get("sharpe") is not None:
+        lines.append(f"Paper Sharpe {st['sharpe']:.2f}.")
+    lines.append("Approve to mark it ready for real money (small size first), or decline to retire it.")
+    return " ".join(lines)
+
+
+def decide(store, sid, approve, note=""):
+    items = strategies(store)
+    s = next((x for x in items if x["id"] == int(sid)), None)
+    if s is None:
+        return {"ok": False, "why": "no such strategy"}
+    if s["status"] != "awaiting":
+        return {"ok": False, "why": f"it's {s['status']}, not waiting for a decision"}
+    s.update(status="graduated" if approve else "declined", decided=now().isoformat(), note=note[:300])
+    _save(store, items)
+    return {"ok": True, "strategy": s}
+
+
+def pipeline(store):
+    """How many strategies sit at each stage, for /pipeline and the page."""
+    from .research.optimise import near_misses
+
+    trials = store.rows("research_trials", order="id", desc=True, limit=5000)
+    items = strategies(store)
+    count = lambda st: sum(1 for s in items if s["status"] == st)  # noqa: E731
+    return {"tested": len(trials), "near_misses": len(near_misses(trials, 10_000)),
+            "passed_research": sum(1 for t in trials if t.get("status") == "promoted"),
+            "on_paper": count("paper"), "awaiting": count("awaiting"), "graduated": count("graduated"),
+            "retired": count("retired") + count("declined")}

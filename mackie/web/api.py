@@ -81,10 +81,10 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         from ..broker import AlpacaBroker
 
         broker = AlpacaBroker(settings)
-    if crypto is None and settings.crypto_key and settings.crypto_secret:
-        from ..crypto import CryptoBroker
+    if crypto is None:
+        from ..crypto import make_crypto
 
-        crypto = CryptoBroker(settings.crypto_key, settings.crypto_secret, paper=settings.alpaca_paper)
+        crypto = make_crypto(settings, store)
     data = data or MarketData(settings.alpaca_key, settings.alpaca_secret)
     book, jobs = StrategyBook(store), Jobs()
     password = os.environ.get("DASHBOARD_PASSWORD", "")
@@ -320,6 +320,15 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
         store.set_state("claude_instructions", saved)
         return saved
 
+    @app.post("/api/paper/{strategy_id}", dependencies=guard)
+    def decide_paper(strategy_id: int, body: Decision):
+        from ..paper import decide as paper_decide
+
+        out = paper_decide(store, strategy_id, body.approve, body.note or "")
+        if not out["ok"]:
+            raise HTTPException(409, f"Nothing changed: {out['why']}.")
+        return out
+
     @app.post("/api/claude/proposals/{proposal_id}", dependencies=guard)
     def decide(proposal_id: int, body: Decision):
         if broker is None:
@@ -415,7 +424,8 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             return APPROVAL_MODES.get(v, v)
         if k in ("agent_daily_spend", "crypto_daily_spend"):
             return f"${v:g}"
-        if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day"):
+        if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day", "graduate_months_day",
+                  "graduate_months_swing", "graduate_trades_day", "graduate_trades_swing"):
             return f"{v:g}"
         return f"{v * 100:g}%"
 
@@ -439,7 +449,8 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                 v = float(v)
                 if not low <= v <= high:
                     raise HTTPException(422, f"{label} must be between {low:g} and {high:g}.")
-                if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day"):
+                if k in ("max_trades_per_day", "crypto_max_trades", "research_per_day", "graduate_months_day",
+                  "graduate_months_swing", "graduate_trades_day", "graduate_trades_swing"):
                     v = int(v)
             old = saved.get(k, getattr(settings, k))
             if old != v:
@@ -464,11 +475,11 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                            "detail": "Connected: trades, reviews and chat on your phone" if tg and chat_id(store)
                            else "Send your bot /start and your app password to connect." if tg
                            else "Optional: add TELEGRAM_BOT_TOKEN on Railway (see README > Telegram)."}
-        out["crypto"] = {"ok": False, "detail": "Optional: add ALPACA_CRYPTO_API_KEY and ALPACA_CRYPTO_SECRET_KEY "
-                                                "(a second paper account) on Railway to start the crypto desk."}
+        out["crypto"] = {"ok": False, "detail": "Needs the Alpaca keys (ALPACA_API_KEY) for crypto prices."}
         if crypto is not None:
             try:
-                out["crypto"] = {"ok": True, "detail": f"Crypto desk account, ${crypto.account()['equity']:,.0f}"}
+                kind = "simulated paper account (Alpaca prices)" if settings.crypto_simulated else "Alpaca crypto account"
+                out["crypto"] = {"ok": True, "detail": f"Crypto desk: {kind}, ${crypto.account()['equity']:,.0f}"}
             except Exception as e:
                 out["crypto"] = {"ok": False, "detail": f"Couldn't reach the crypto account: {type(e).__name__}"}
         if broker is not None:

@@ -229,6 +229,7 @@ def claude_page(store, s, broker=None, crypto=None):
                   "desk": r.get("desk") or "stocks"} for r in runs],
         "crypto": _crypto_desk(store, s, crypto),
         "research": _factory(store, s),
+        "paper": _paper_desk(store, s),
         "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
@@ -243,7 +244,7 @@ def _crypto_desk(store, s, crypto):
     from ..agent.trader import spent_today
 
     state = store.get_state(CryptoTrader.STATE)
-    out = {"on": s.crypto_on, "configured": bool(s.crypto_key and s.crypto_secret), "every_minutes": s.crypto_every_minutes,
+    out = {"on": s.crypto_on, "configured": crypto is not None, "simulated": s.crypto_simulated, "every_minutes": s.crypto_every_minutes,
            "spend": {"today": spent_today(store, "crypto"), "cap": s.crypto_daily_spend},
            "plan": next((j for j in store.recent("agent_journal", since=utc_day_start(), limit=100)
                          if j.get("desk") == "crypto" and j.get("kind") == "plan"), None),
@@ -261,6 +262,25 @@ def _crypto_desk(store, s, crypto):
         except Exception as e:
             out["error"] = str(e)[:200]
     return out
+
+
+def _paper_desk(store, s):
+    from ..paper import needs, pipeline, strategies
+
+    items = []
+    for x in strategies(store):
+        if x["status"] in ("retired", "declined") and x.get("decided", "") < (now() - timedelta(days=30)).isoformat():
+            continue
+        st = x.get("stats") or {}
+        months, trades = needs(s, x["kind"])
+        items.append({"id": x["id"], "name": x["name"], "kind": x["kind"], "status": x["status"],
+                      "started": x["started"], "months": x.get("months", 0), "months_needed": months,
+                      "trades": st.get("trades", 0), "trades_needed": trades, "growth": st.get("growth"),
+                      "band": st.get("band"), "in_range": st.get("in_range"), "worst_drop": st.get("worst_drop"),
+                      "holdings": st.get("holdings", {}), "reason": x.get("reason"), "error": x.get("error")})
+    order = {"awaiting": 0, "paper": 1, "graduated": 2, "retired": 3, "declined": 3}
+    return {"strategies": sorted(items, key=lambda i: (order.get(i["status"], 9), i["started"])),
+            "pipeline": pipeline(store)}
 
 
 def _factory(store, s):
