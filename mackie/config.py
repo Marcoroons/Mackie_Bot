@@ -95,7 +95,7 @@ class Settings:
 
     # Research factory (mackie/research/factory.py): strategies Claude designs per day, tested by the code
     research_model: str = field(default_factory=lambda: _env("RESEARCH_MODEL", "claude-sonnet-5-5"))
-    research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 100)))
+    research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 300)))
 
     # Paper desk (mackie/paper.py): how long a strategy runs on paper before marco decides on it
     graduate_months_day: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_DAY", 3)))
