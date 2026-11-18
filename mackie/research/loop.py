@@ -7,11 +7,14 @@ Promotion rules (all in code, none up to Claude):
 2. Deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
 3. Robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
 4. Then, once only, the holdout: promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
+
+Day-trade strategies (mackie/research/intraday.py) go through the same rules with their own engine and years, and
+also need enough trades. Each kind is deflated by its own number of trials.
 """
 import numpy as np
 
 from ..store import now
-from . import engine
+from . import engine, intraday
 from .researcher import to_dict
 
 MIN_DSR = 0.95
@@ -27,7 +30,8 @@ def _dsr(validation, n_trials, spread):
 
 def _passes_validation(t):
     v = t.get("validation")
-    return bool(v) and v["sharpe"] > v["spy_sharpe"] and (t.get("dsr") or 0) >= MIN_DSR
+    return (bool(v) and v["sharpe"] > v["spy_sharpe"] and v.get("enough_trades", True)
+            and (t.get("dsr") or 0) >= MIN_DSR)
 
 
 def why_failed(t):
@@ -39,14 +43,14 @@ def why_failed(t):
         return "no_result"
     if t.get("status") == "failed_holdout":
         return "holdout"
-    if v["sharpe"] <= v["spy_sharpe"]:
+    if v["sharpe"] <= v["spy_sharpe"] or not v.get("enough_trades", True):
         return "validation"
     return "dsr" if (t.get("dsr") or 0) < MIN_DSR else "robust"
 
 
-def _robust(recipe, close, base_sharpe):
+def _robust(recipe, data, base_sharpe, lab=engine):
     for factor in (0.8, 1.2):
-        v = engine.evaluate(engine.nudge(recipe, factor), close)["validation"]
+        v = lab.evaluate(lab.nudge(recipe, factor), data)["validation"]
         if not v or v["sharpe"] < ROBUST_KEEP * base_sharpe:
             return False
     return True
@@ -64,20 +68,27 @@ def run_round(store, researcher, close, count=8):
                  {"model": researcher.model, "notes": proposal.notes})
 
 
-def score(store, close, recipes, round_info):
+def kind_of(t):
+    return "day" if intraday.is_day(t) else "swing"
+
+
+def score(store, close, recipes, round_info, kind="swing"):
     """Backtests new recipes [(name, hypothesis, recipe dict[, parent trial id, origin])], saves them as one round
-    and promotes the ones that pass every rule. Every trial is kept, with the rule it failed. Returns the new trials."""
-    trials = store.rows("research_trials")
+    and promotes the ones that pass every rule. Every trial is kept, with the rule it failed. Returns the new trials.
+    `close` is the daily closes for swing recipes, or the 5-minute days by market for day recipes (kind "day")."""
+    lab = intraday if kind == "day" else engine
+    trials = [t for t in store.rows("research_trials") if kind_of(t) == kind]
     round_row = store.insert("research_rounds", {"ts": now(), **round_info})
     round_id = round_row["id"] if round_row else None
 
     seen = {_key(t["recipe"]) for t in trials}
     new = []
     for name, hypothesis, recipe, *extra in recipes:
-        if not recipe["universe"] or not recipe["signals"] or _key(recipe) in seen:
+        empty = not recipe.get("markets") if kind == "day" else not recipe["universe"] or not recipe["signals"]
+        if empty or _key(recipe) in seen:
             continue
         seen.add(_key(recipe))
-        scores = engine.evaluate(recipe, close)
+        scores = lab.evaluate(recipe, close)
         new.append({"round_id": round_id, "ts": now(), "name": name, "hypothesis": hypothesis, "recipe": recipe,
                     "train": scores["train"], "validation": scores["validation"], "status": "tested",
                     "parent_id": extra[0] if extra else None, "origin": extra[1] if len(extra) > 1 else "claude"})
@@ -88,16 +99,17 @@ def score(store, close, recipes, round_info):
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
     for t in new:
         t["dsr"] = _dsr(t["validation"], len(everything), spread)
-        if _passes_validation(t) and _robust(t["recipe"], close, t["validation"]["sharpe"]):
-            t["holdout"] = engine.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
+        if _passes_validation(t) and _robust(t["recipe"], close, t["validation"]["sharpe"], lab):
+            t["holdout"] = lab.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
             h = t["holdout"]
-            beat = h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
+            beat = (h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
+                    and h.get("enough_trades", True))
             t["status"] = "promoted" if beat else "failed_holdout"
         t["failed_at"] = why_failed(t)
         row = store.insert("research_trials", t)
         if row and row.get("id"):
             t["id"] = row["id"]
-    print(f"round {round_id}: {len(new)} new recipes, {sum(t['status'] == 'promoted' for t in new)} promoted")
+    print(f"round {round_id} ({kind}): {len(new)} new recipes, {sum(t['status'] == 'promoted' for t in new)} promoted")
     return new
 
 

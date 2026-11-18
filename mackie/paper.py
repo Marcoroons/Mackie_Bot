@@ -6,6 +6,9 @@ that backtested it (mackie/research/engine.py) on the new day's prices, with a h
 backtest (paper fills are kinder than real ones). So paper results test exactly the strategy that was tested.
 Each strategy gets its own $100,000 book, so its results are its own.
 
+Day-trade strategies (kind "day", from mackie/research/intraday.py) run the same way through the day-trading
+engine on the new day's 5-minute bars, at twice the research cost per side. They hold nothing overnight.
+
 Gates, all in code:
 - Graduation: at least GRADUATE_MONTHS_SWING months (6) for swing strategies, GRADUATE_MONTHS_DAY (3) for day
   strategies, and at least the minimum number of trades. Then marco decides: an Approve / Decline message on
@@ -70,22 +73,29 @@ def _worst_drop(r):
     return float((equity / equity.cummax() - 1).min()) if len(r) else 0.0
 
 
-def evaluate(item, close):
-    """Runs the recipe on every price so far and scores the days since it started paper trading."""
+def evaluate(item, close, days_by_market=None):
+    """Runs the recipe on every price so far and scores the days since it started paper trading.
+    Day strategies use the 5-minute days by market instead of the daily closes."""
     import pandas as pd
 
-    from .research import engine
+    from .research import engine, intraday
 
-    net, held = engine.returns(item["recipe"], close, cost=PAPER_COST)
     start = pd.Timestamp(item["started"])
-    fwd, held_fwd = net[net.index > start], held[held.index > start]
+    if item.get("kind") == "day":
+        net, trade_list = intraday.returns(item["recipe"], days_by_market, cost_pct=intraday.PAPER_COST_PCT)
+        held = None
+        fwd = net[net.index > start]
+        trades = int((trade_list["date"] > start).sum()) if len(trade_list) else 0
+    else:
+        net, held = engine.returns(item["recipe"], close, cost=PAPER_COST)
+        fwd, held_fwd = net[net.index > start], held[held.index > start]
+        trades = int((held_fwd.diff().abs() > 0.01).sum().sum()) if len(fwd) > 1 else 0
     days = len(fwd)
     equity = BOOK * (1 + fwd).cumprod()
-    trades = int((held_fwd.diff().abs() > 0.01).sum().sum()) if days > 1 else 0
     growth = float(equity.iloc[-1] / BOOK - 1) if days else 0.0
     band = _band(net, start, days)
     past = net[net.index < start]
-    last = held.iloc[-1] if len(held) else None
+    last = held.iloc[-1] if held is not None and len(held) else None
     return {"days": days, "trades": trades, "growth": growth,
             "sharpe": float(fwd.mean() / fwd.std() * np.sqrt(252)) if days >= 20 and fwd.std() > 0 else None,
             "worst_drop": _worst_drop(fwd), "backtest_worst_drop": _worst_drop(past), "band": band,
@@ -102,18 +112,26 @@ def months_since(started, today):
     return (b.year - a.year) * 12 + (b.month - a.month) - (1 if b.day < a.day else 0)
 
 
-def update(store, settings, close, today=None):
+def day_markets(store):
+    """The markets the day strategies on paper trade (for loading tonight's 5-minute bars)."""
+    from .research.intraday import markets
+
+    return markets([s["recipe"] for s in strategies(store) if s.get("kind") == "day" and s["status"] in ("paper", "awaiting")])
+
+
+def update(store, settings, close, today=None, days=None):
     """Tonight's run: scores every strategy on paper, retires decayed ones and asks marco about graduates.
-    Returns [(strategy, what happened)] for anything that changed status."""
+    `close` is the daily closes (swing strategies), `days` the 5-minute days by market (day strategies); a strategy
+    whose data didn't load keeps yesterday's scores. Returns [(strategy, what happened)] for anything that changed."""
     from .notify import notify
 
     today = today or now().date()
     items, changed = strategies(store), []
     for s in items:
-        if s["status"] not in ("paper", "awaiting"):
+        if s["status"] not in ("paper", "awaiting") or (days if s.get("kind") == "day" else close) is None:
             continue
         try:
-            stats = evaluate(s, close)
+            stats = evaluate(s, close, days)
         except Exception as e:  # a recipe the engine can't run any more shouldn't stop the others
             s["error"] = str(e)[:200]
             continue

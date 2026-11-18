@@ -7,6 +7,10 @@ Claude to improve them instead of inventing new ideas. The worker then backtests
 (mackie/research/loop.py): validation beats SPY, deflated Sharpe after counting every trial, robust to 20% nudges,
 then the locked holdout once. Promoted strategies go straight onto the paper desk (mackie/paper.py), run exactly as
 coded, and marco hears about it on Telegram.
+
+DAY_SHARE of the requests are day-trade requests (mackie/research/intraday.py): Claude designs intraday strategies
+from the day-trading lab's pieces, and the code backtests them on 5-minute bars since 2016 with the same four rules.
+Day-trade winners join the paper desk as "day" strategies.
 """
 import json
 import math
@@ -15,14 +19,16 @@ import anthropic
 
 from ..notify import notify
 from ..store import now
-from . import optimise
-from .loop import score
+from . import intraday, optimise
+from .loop import kind_of, score
 from .researcher import SYSTEM, Proposal, Recipe, leaderboard_text, to_dict
 
 STATE = "research_factory"
 PER_REQUEST = 10
 POLL_MINUTES = 10
 IMPROVE_SHARE = 0.3  # up to this share of each night's requests improve near-misses instead of inventing new ideas
+DAY_SHARE = 0.3      # this share of each night's requests design day-trade strategies (5-minute bars)
+DAY_NOTE = "[day trades] "  # day-trade rounds' notes start with this, so each kind reads only its own
 FOCUS = [
     "trend following on single ETFs and baskets",
     "cross-sectional momentum and rotation (sectors, countries, asset classes)",
@@ -52,43 +58,68 @@ def submit(store, settings, client=None):
     per_day = max(int(settings.research_per_day), 1)
     n = max(1, math.ceil(per_day / PER_REQUEST))
     per = math.ceil(per_day / n)
-    trials = store.rows("research_trials")
-    rounds = store.rows("research_rounds", order="id", desc=True, limit=5)
-    notes = [r["notes"] for r in rounds if r.get("notes")]
-    board = leaderboard_text(trials, len(trials), notes)
-    system = [{"type": "text", "text": SYSTEM},
-              {"type": "text", "text": f"Results so far:\n{board}", "cache_control": {"type": "ephemeral"}}]
-    schema = anthropic.transform_schema(Proposal.model_json_schema())
+    everything = store.rows("research_trials")
+    trials = [t for t in everything if kind_of(t) == "swing"]
+    day_trials = [t for t in everything if kind_of(t) == "day"]
+    rounds = store.rows("research_rounds", order="id", desc=True, limit=10)
+    notes = [r["notes"] for r in rounds if r.get("notes") and not r["notes"].startswith(DAY_NOTE)][:5]
+    day_notes = [r["notes"][len(DAY_NOTE):] for r in rounds if (r.get("notes") or "").startswith(DAY_NOTE)][:5]
 
-    def request(custom_id, content):
+    def system(prompt, board):
+        return [{"type": "text", "text": prompt},
+                {"type": "text", "text": f"Results so far:\n{board}", "cache_control": {"type": "ephemeral"}}]
+
+    swing_system = system(SYSTEM, leaderboard_text(trials, len(trials), notes))
+    day_system = system(intraday.SYSTEM, intraday.leaderboard_text(day_trials, day_notes))
+    schemas = {"swing": anthropic.transform_schema(Proposal.model_json_schema()),
+               "day": anthropic.transform_schema(intraday.DayProposal.model_json_schema())}
+
+    def request(custom_id, content, kind="swing"):
         return {"custom_id": custom_id, "params": {
-            "model": settings.research_model, "max_tokens": 16000, "system": system,
-            "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+            "model": settings.research_model, "max_tokens": 16000,
+            "system": day_system if kind == "day" else swing_system,
+            "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schemas[kind]}},
             "messages": [{"role": "user", "content": content}]}}
 
+    improve = ("These strategies nearly passed. For each one, propose one improved version that fixes why it failed "
+               "(one or two changes, with a reason), and set `parent` to its exact name. Don't just shrink or stretch "
+               "every setting{}.\n\n")
+    n_day = round(n * DAY_SHARE) if n > 1 else 0
+    n_swing = n - n_day
     # Near-misses first: each improve request carries up to `per` of them, one improved version asked for each
-    misses = optimise.near_misses(trials, int(n * IMPROVE_SHARE) * per) if n > 1 else []
+    misses = optimise.near_misses(trials, int(n_swing * IMPROVE_SHARE) * per, kind="swing") if n_swing > 1 else []
     groups = [misses[i:i + per] for i in range(0, len(misses), per)]
-    requests = [request(f"improve-{g}", "These strategies nearly passed. For each one, propose one improved version "
-                        "that fixes why it failed (one or two changes, with a reason), and set `parent` to its exact "
-                        "name. Don't just shrink or stretch every setting; the code already tunes those.\n\n"
+    requests = [request(f"improve-{g}", improve.format("; the code already tunes those")
                         + json.dumps([optimise.for_claude(t) for t in group], indent=1))
                 for g, group in enumerate(groups)]
     day = now().toordinal()
     requests += [request(f"focus-{i}", f"Propose {per} new strategies to test next. Focus this batch on: "
                                        f"{FOCUS[(day + i) % len(FOCUS)]}. Don't repeat a recipe already tried.")
-                 for i in range(n - len(requests))]
+                 for i in range(n_swing - len(requests))]
+    day_misses = optimise.near_misses(day_trials, int(n_day * IMPROVE_SHARE) * per, kind="day") if n_day > 1 else []
+    day_groups = [day_misses[i:i + per] for i in range(0, len(day_misses), per)]
+    day_requests = [request(f"day-improve-{g}", improve.format("")
+                            + json.dumps([intraday.for_claude(t) for t in group], indent=1), "day")
+                    for g, group in enumerate(day_groups)]
+    day_requests += [request(f"day-focus-{i}", f"Propose {per} new day-trade strategies to test next. Focus this batch "
+                                               f"on: {intraday.FOCUS[(day + i) % len(intraday.FOCUS)]}. Don't repeat a "
+                                               "recipe already tried.", "day")
+                     for i in range(n_day - len(day_requests))]
+    requests += day_requests
+    misses += day_misses
     batch = client.messages.batches.create(requests=requests)
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
-                            "parents": {t["name"]: t["id"] for t in misses}})
-    print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies)")
+                            "parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "swing"},
+                            "day_parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "day"}})
+    print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies, {n_day} of them day trades)")
     return batch.id
 
 
-def collect(store, settings, load_closes, client=None, force=False):
+def collect(store, settings, load_closes, client=None, force=False, load_days=None):
     """If the batch has finished: backtest every strategy in it, save the round and promote the winners.
-    Checks Anthropic at most every POLL_MINUTES. Returns the new trials, or None if nothing was ready."""
+    Checks Anthropic at most every POLL_MINUTES. Returns the new trials, or None if nothing was ready.
+    `load_days(markets)` gives 5-minute days by market for the day-trade strategies."""
     from datetime import datetime, timedelta
 
     state = store.get_state(STATE)
@@ -105,14 +136,16 @@ def collect(store, settings, load_closes, client=None, force=False):
         return None
 
     model = state.get("model") or settings.research_model
-    parents = state.get("parents") or {}
-    recipes, notes, cost, failed = [], [], 0.0, 0
+    parents = {"swing": state.get("parents") or {}, "day": state.get("day_parents") or {}}
+    recipes = {"swing": [], "day": []}
+    notes, cost, failed = {"swing": [], "day": []}, {"swing": 0.0, "day": 0.0}, 0
     for r in client.messages.batches.results(batch_id):
+        kind = "day" if r.custom_id.startswith("day") else "swing"
         if r.result.type != "succeeded":
             failed += 1
             continue
         msg = r.result.message
-        cost += _model_cost(model, msg.usage)
+        cost[kind] += _model_cost(model, msg.usage)
         text = next((b.text for b in msg.content if b.type == "text"), "")
         if msg.stop_reason == "refusal" or not text:
             failed += 1
@@ -122,39 +155,60 @@ def collect(store, settings, load_closes, client=None, force=False):
         except ValueError:
             failed += 1
             continue
-        notes.append(str(data.get("notes") or ""))
+        notes[kind].append(str(data.get("notes") or ""))
+        improving = "improve" in r.custom_id
         for raw in data.get("recipes") or []:
             try:  # one bad recipe (say, leverage over the cap) doesn't sink the other nine
-                x = Recipe.model_validate(raw)
+                x = (intraday.DayIdea if kind == "day" else Recipe).model_validate(raw)
+                recipe = intraday.to_dict(x) if kind == "day" else to_dict(x)
             except ValueError:
                 continue
-            parent = parents.get(x.parent) if x.parent and r.custom_id.startswith("improve") else None
-            recipes.append((x.name, x.hypothesis, to_dict(x), parent, "improved" if parent else "claude"))
+            parent = parents[kind].get(x.parent) if x.parent and improving else None
+            recipes[kind].append((x.name, x.hypothesis, recipe, parent, "improved" if parent else "claude"))
 
     close = load_closes()  # if this fails (Yahoo down), the batch stays and is collected next time
-    new = score(store, close, recipes, {"model": model, "notes": "\n\n".join(notes)[:6000], "cost": round(cost, 4),
-                                        "batch_id": batch_id})
-    promoted = [x for x in new if x["status"] == "promoted"]
+    days, day_error = None, None
+    if recipes["day"]:
+        try:  # minute bars failing only loses tonight's day-trade ideas, never the whole batch
+            if load_days is None:
+                raise RuntimeError("no minute data loader")
+            days = load_days(intraday.markets([x[2] for x in recipes["day"]]))
+        except Exception as e:
+            day_error = str(e)[:200]
+            print(f"research factory: {len(recipes['day'])} day-trade strategies not tested ({day_error})")
+    info = {"model": model, "batch_id": batch_id}
+    new = score(store, close, recipes["swing"], {**info, "notes": "\n\n".join(notes["swing"])[:6000],
+                                                 "cost": round(cost["swing"], 4)})
+    new_day = []
+    if days is not None:
+        new_day = score(store, days, recipes["day"], {**info, "notes": (DAY_NOTE + "\n\n".join(notes["day"]))[:6000],
+                                                      "cost": round(cost["day"], 4)}, kind="day")
+    everything = new + new_day
+    promoted = [x for x in everything if x["status"] == "promoted"]
     from ..paper import add as to_paper
 
     for x in promoted:  # straight to the paper desk, run exactly as coded (not traded by Claude)
-        to_paper(store, x)
+        to_paper(store, x, kind=kind_of(x))
+    total = cost["swing"] + cost["day"]
     day = t.date().isoformat()
     today = state.get("today") if (state.get("today") or {}).get("date") == day else {"date": day, "tested": 0,
                                                                                          "promoted": 0, "cost": 0.0}
-    today = {"date": day, "tested": today["tested"] + len(new), "promoted": today["promoted"] + len(promoted),
-             "cost": round(today["cost"] + cost, 4)}
-    store.set_state(STATE, {"today": today, "last": {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(new),
+    today = {"date": day, "tested": today["tested"] + len(everything), "promoted": today["promoted"] + len(promoted),
+             "cost": round(today["cost"] + total, 4)}
+    store.set_state(STATE, {"today": today, "last": {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(everything),
                                                      "promoted": len(promoted), "failed_requests": failed,
-                                                     "improved": sum(1 for x in new if x.get("parent_id")),
-                                                     "cost": round(cost, 4)}})
-    if promoted:
-        names = ", ".join(x["name"] for x in promoted)
+                                                     "improved": sum(1 for x in everything if x.get("parent_id")),
+                                                     "day_tested": len(new_day), "day_error": day_error,
+                                                     "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"),
+                                                     "cost": round(total, 4)}})
+    for x in promoted:
+        kind = kind_of(x)
+        months = settings.graduate_months_day if kind == "day" else settings.graduate_months_swing
         notify("New strategy passed every test", "A strategy passed the research tests. Tap to see it.",
-               detail=f"{names} passed every research test (validation, deflated Sharpe, robustness and the locked "
-                      f"holdout) and is now on the paper desk, running exactly as coded. It needs "
-                      f"{settings.graduate_months_swing} months there before you decide on it.", store=store)
-    return new
+               detail=f"{x['name']} ({'day trade' if kind == 'day' else 'swing'}) passed every research test "
+                      f"(validation, deflated Sharpe, robustness and the locked holdout) and is now on the paper desk, "
+                      f"running exactly as coded. It needs {months} months there before you decide on it.", store=store)
+    return everything
 
 
 def describe(recipe):
