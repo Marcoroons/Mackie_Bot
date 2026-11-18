@@ -101,7 +101,7 @@ Claude runs two desks, each with its own paper account, safety net, journal and 
 
 **Loss limits** agreed on 2026-11-18: each trade risks at most 1% of equity (`RISK_PER_TRADE`), all new trades stop after a 7% fall from the peak (`MAX_DRAWDOWN`), and after a 2% loss in a day (`DAILY_LOSS_LIMIT`). All three can be changed in Settings.
 
-**Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 100, model `RESEARCH_MODEL`). The batch is ten requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies join the stocks desk's playbook automatically, and you get a Telegram message. You can pause them on the Claude page.
+**Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 300, model `RESEARCH_MODEL`). The batch is requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies go to the paper desk (below), and you get a Telegram message.
 
 **Daily report** (`mackie/report.py`). Every morning after `REPORT_HOUR_UTC` (default 12, about 7 to 8am in New York) the worker sends one Telegram message covering both desks against SPY and BTC, the trades, each desk's review, last night's research and the Claude spend. The same report sits at the top of the Claude page, and `/report` in Telegram sends it again. The code writes it, so it costs nothing.
 
@@ -109,7 +109,7 @@ Claude runs two desks, each with its own paper account, safety net, journal and 
 
 **Rerun `sql/schema.sql`** after updating: it adds a `desk` column to `agent_runs` and `agent_journal`, plus `cost` and `batch_id` to `research_rounds`.
 
-Rough Claude cost of this setup: about $110 a month. The stocks desk on Sonnet costs about $1.50 per trading day, the crypto desk about $1.70 a day, chat about $0.50 a day and research about $0.40 a day.
+Rough Claude cost of this setup: about $135 a month at 300 strategies a night. The stocks desk on Sonnet costs about $1.50 per trading day, the crypto desk about $1.70 a day, chat about $0.50 a day and research about $1.20 a day.
 
 ## Dashboard pages
 

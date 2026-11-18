@@ -136,14 +136,18 @@ def agreed_limits(store):
     """Once: marco's limits from 2026-11-18 (each trade risks at most 1%, everything stops after a 7% drop) replace
     looser values saved earlier on the Settings page. They can be changed there again afterwards."""
     saved = store.get_state("settings") or {}
-    if saved.get("limits_agreed"):
+    if saved.get("limits_agreed") and saved.get("research_300"):
         return []
     changes = []
     for key, cap, label in (("max_drawdown", 0.07, "Biggest allowed drop"), ("risk_per_trade", 0.01, "Risk per trade")):
-        if saved.get(key) is not None and float(saved[key]) > cap:
+        if not saved.get("limits_agreed") and saved.get(key) is not None and float(saved[key]) > cap:
             changes.append(f"{label}: {float(saved[key]):.0%} to {cap:.0%} (limits agreed with marco)")
             saved[key] = cap
     saved["limits_agreed"] = now().date().isoformat()
+    if not saved.get("research_300") and saved.get("research_per_day") is not None and int(saved["research_per_day"]) < 300:
+        changes.append(f"Strategies tested per day: {int(saved['research_per_day'])} to 300 (asked by marco)")
+        saved["research_per_day"] = 300
+    saved["research_300"] = True
     if changes:
         saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
     store.set_state("settings", saved)

@@ -132,6 +132,11 @@ def test_agreed_limits_replace_looser_saved_settings_once():
     assert live.max_drawdown == 0.07 and live.risk_per_trade == 0.01 and live.daily_loss_limit == 0.02
     store.set_state("settings", {**store.get_state("settings"), "max_drawdown": 0.1})  # marco loosens it later
     assert worker.agreed_limits(store) == [] and settings().with_overrides(store).max_drawdown == 0.1
+    assert Settings().research_per_day == 300
+    old = MemoryStore(verbose=False)
+    old.set_state("settings", {"limits_agreed": "2026-11-18", "research_per_day": 100, "max_drawdown": 0.2})
+    assert worker.agreed_limits(old) == ["Strategies tested per day: 100 to 300 (asked by marco)"]
+    assert settings().with_overrides(old).max_drawdown == 0.2  # limits already applied once are left alone
     assert Settings().max_drawdown == 0.07
 
 
