@@ -5,8 +5,8 @@ strategies, each request focused on a different family so they don't all propose
 finish within an hour. When there are near-misses (mackie/research/optimise.py), up to 30% of the requests ask
 Claude to improve them instead of inventing new ideas. The worker then backtests every recipe with the same rules as the nightly loop
 (mackie/research/loop.py): validation beats SPY, deflated Sharpe after counting every trial, robust to 20% nudges,
-then the locked holdout once. Promoted strategies go straight into the stocks desk's playbook and marco hears
-about it on Telegram.
+then the locked holdout once. Promoted strategies go straight onto the paper desk (mackie/paper.py), run exactly as
+coded, and marco hears about it on Telegram.
 """
 import json
 import math
@@ -135,8 +135,10 @@ def collect(store, settings, load_closes, client=None, force=False):
     new = score(store, close, recipes, {"model": model, "notes": "\n\n".join(notes)[:6000], "cost": round(cost, 4),
                                         "batch_id": batch_id})
     promoted = [x for x in new if x["status"] == "promoted"]
-    for x in promoted:
-        add_to_playbook(store, x)
+    from ..paper import add as to_paper
+
+    for x in promoted:  # straight to the paper desk, run exactly as coded (not traded by Claude)
+        to_paper(store, x)
     day = t.date().isoformat()
     today = state.get("today") if (state.get("today") or {}).get("date") == day else {"date": day, "tested": 0,
                                                                                          "promoted": 0, "cost": 0.0}
@@ -150,8 +152,8 @@ def collect(store, settings, load_closes, client=None, force=False):
         names = ", ".join(x["name"] for x in promoted)
         notify("New strategy passed every test", "A strategy passed the research tests. Tap to see it.",
                detail=f"{names} passed every research test (validation, deflated Sharpe, robustness and the locked "
-                      f"holdout) and was added to the stocks desk's playbook. Pause it on the Claude page if you "
-                      f"don't want it traded.", store=store)
+                      f"holdout) and is now on the paper desk, running exactly as coded. It needs "
+                      f"{settings.graduate_months_swing} months there before you decide on it.", store=store)
     return new
 
 

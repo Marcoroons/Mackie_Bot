@@ -467,7 +467,8 @@ def proposals(store, limit=100):
 def active_playbook(store, desk="stocks"):
     from .desk import active
 
-    return [p for p in active(store) if (p.get("desk") or "stocks") == desk]
+    # Strategies from research run on the paper desk as coded (mackie/paper.py), so Claude doesn't trade them
+    return [p for p in active(store) if (p.get("desk") or "stocks") == desk and p.get("source") != "research"]
 
 
 def pending_proposals(store):

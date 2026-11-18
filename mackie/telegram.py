@@ -13,7 +13,7 @@ import urllib.request
 
 API = "https://api.telegram.org"
 HELP = ("Talk to me like a trading partner: ask what I'm doing, suggest a strategy, or tell me to stay out of "
-        "something.\n\n/status: account, positions and today's activity\n/report: the latest daily report\n/pause: stop new trades\n"
+        "something.\n\n/status: account, positions and today's activity\n/report: the latest daily report\n/pipeline: how many strategies are at each stage\n/pause: stop new trades\n"
         "/resume: allow new trades again\n/check: look at the market now\n/new: start a fresh conversation")
 
 
@@ -96,6 +96,14 @@ class Bot:
         if text == "/report":
             last = next((j for j in self.store.recent("agent_journal", limit=300) if j.get("kind") == "report"), None)
             return self.reply(cid, last["text"] if last else "No report yet. The first one arrives tomorrow morning.")
+        if text == "/pipeline":
+            from .paper import pipeline
+
+            p = pipeline(self.store)
+            return self.reply(cid, f"Research: {p['tested']} strategies tested, {p['near_misses']} near-misses being "
+                                   f"optimised, {p['passed_research']} passed every test.\nPaper desk: {p['on_paper']} "
+                                   f"running, {p['awaiting']} waiting for your decision, {p['graduated']} approved, "
+                                   f"{p['retired']} retired.")
         if text == "/new":
             from .agent.desk import Desk
 
@@ -119,6 +127,15 @@ class Bot:
         if cid != chat_id(self.store) or ":" not in data:
             return None
         action, pid = data.split(":", 1)
+        if action in ("grad-yes", "grad-no"):  # a paper strategy that's ready to graduate (mackie/paper.py)
+            from .paper import decide
+
+            out = decide(self.store, int(pid), action == "grad-yes", "from Telegram")
+            call("answerCallbackQuery", self.token, callback_query_id=q["id"])
+            if not out.get("ok"):
+                return self.reply(cid, f"Nothing changed: {out.get('why')}.")
+            return self.reply(cid, f"Approved: {out['strategy']['name']} is marked ready for real money, small size "
+                                   "first." if action == "grad-yes" else f"Declined: {out['strategy']['name']} is retired.")
         from .agent.trader import ClaudeTrader
 
         out = ClaudeTrader(self.s.with_overrides(self.store), self.broker, self.store, client=object()).decide(
@@ -141,12 +158,12 @@ class Bot:
             lines.append("No open positions.")
         if live.crypto_on:
             try:
-                from .crypto import CryptoBroker
+                from .crypto import make_crypto
 
-                cb = CryptoBroker(self.s.crypto_key, self.s.crypto_secret, paper=self.s.alpaca_paper)
+                cb = make_crypto(self.s, self.store)
                 ca, cpos = cb.account(), cb.positions()
                 held = ", ".join(f"{sym} {p['unrealized_pl']:+,.0f}" for sym, p in cpos.items()) or "nothing open"
-                lines.append(f"\nCrypto desk ${ca['equity']:,.0f}: {held}")
+                lines.append(f"\nCrypto desk{' (simulated paper)' if live.crypto_simulated else ''} ${ca['equity']:,.0f}: {held}")
             except Exception as e:
                 lines.append(f"\nCrypto desk: couldn't read the account ({type(e).__name__})")
         last_batch = (self.store.get_state("research_factory") or {}).get("last")

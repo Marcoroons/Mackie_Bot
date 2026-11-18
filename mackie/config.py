@@ -35,6 +35,10 @@ EDITABLE = {
     "crypto_daily_spend": ("Crypto desk spend per day ($)", 0.5, 20),
     "crypto_max_trades": ("Crypto trades per day", 1, 20),
     "research_per_day": ("Strategies tested per day", 10, 500),
+    "graduate_months_day": ("Months on paper: day strategies", 1, 12),
+    "graduate_months_swing": ("Months on paper: swing strategies", 1, 24),
+    "graduate_trades_day": ("Trades on paper: day strategies", 10, 500),
+    "graduate_trades_swing": ("Trades on paper: swing strategies", 5, 200),
     "risk_per_trade": ("Risk per trade", 0.0025, 0.03),
     "max_position_pct": ("Most in one position", 0.05, 0.5),
     "daily_loss_limit": ("Daily loss limit", 0.005, 0.05),
@@ -66,7 +70,7 @@ class Settings:
     risk_per_trade: float = field(default_factory=lambda: _float("RISK_PER_TRADE", 0.01))
     max_position_pct: float = field(default_factory=lambda: _float("MAX_POSITION_PCT", 0.20))
     daily_loss_limit: float = field(default_factory=lambda: _float("DAILY_LOSS_LIMIT", 0.02))
-    max_drawdown: float = field(default_factory=lambda: _float("MAX_DRAWDOWN", 0.15))
+    max_drawdown: float = field(default_factory=lambda: _float("MAX_DRAWDOWN", 0.07))
 
     # Claude as the trader (mackie/agent): who trades, how often it checks, and the safety net it can't change
     trader_mode: str = field(default_factory=lambda: _env("TRADER_MODE", "claude"))
@@ -78,7 +82,8 @@ class Settings:
     max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
     trader_model: str = field(default_factory=lambda: _env("TRADER_MODEL", "claude-sonnet-5-5"))  # desks + chat
 
-    # Crypto desk (mackie/agent/crypto_desk.py): its own Alpaca paper account, checked around the clock
+    # Crypto desk (mackie/agent/crypto_desk.py), checked around the clock. With ALPACA_CRYPTO_* keys it trades that
+    # Alpaca account; without them, Mackie's own simulated paper account priced from Alpaca (mackie/crypto.py)
     crypto_key: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_API_KEY"))
     crypto_secret: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_SECRET_KEY"))
     crypto_enabled: bool = field(default_factory=lambda: _env("CRYPTO_DESK", "true").lower() != "false")
@@ -92,9 +97,20 @@ class Settings:
     research_model: str = field(default_factory=lambda: _env("RESEARCH_MODEL", "claude-sonnet-5-5"))
     research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 100)))
 
+    # Paper desk (mackie/paper.py): how long a strategy runs on paper before marco decides on it
+    graduate_months_day: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_DAY", 3)))
+    graduate_months_swing: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_SWING", 6)))
+    graduate_trades_day: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_DAY", 100)))
+    graduate_trades_swing: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_SWING", 30)))
+
     @property
     def crypto_on(self):
-        return bool(self.crypto_enabled and self.crypto_key and self.crypto_secret and self.anthropic_key)
+        has_account = (self.crypto_key and self.crypto_secret) or (self.alpaca_key and self.alpaca_secret)
+        return bool(self.crypto_enabled and has_account and self.anthropic_key)
+
+    @property
+    def crypto_simulated(self):
+        return not (self.crypto_key and self.crypto_secret)
 
     @property
     def claude_share(self):
