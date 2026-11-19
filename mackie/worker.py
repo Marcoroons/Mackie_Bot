@@ -72,9 +72,10 @@ def nightly(settings, store):
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
     if close is not None:
         try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
+            from .research.factory import paper_winners
             from .research.optimise import tune
 
-            tune(store, close)
+            paper_winners(store, settings.with_overrides(store), tune(store, close))
         except Exception:
             print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:

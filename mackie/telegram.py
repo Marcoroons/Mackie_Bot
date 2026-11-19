@@ -136,6 +136,16 @@ class Bot:
                 return self.reply(cid, f"Nothing changed: {out.get('why')}.")
             return self.reply(cid, f"Approved: {out['strategy']['name']} is marked ready for real money, small size "
                                    "first." if action == "grad-yes" else f"Declined: {out['strategy']['name']} is retired.")
+        if action in ("limit-yes", "limit-no"):  # Claude asked to change a safety limit (mackie/limits.py)
+            from .limits import decide as decide_limit
+
+            out = decide_limit(self.store, int(pid), action == "limit-yes", "marco on Telegram")
+            call("answerCallbackQuery", self.token, callback_query_id=q["id"])
+            if not out.get("ok"):
+                return self.reply(cid, f"Nothing changed: {out.get('why')}.")
+            p = out["proposal"]
+            return self.reply(cid, f"Approved: {p['label'].lower()} is now set." if action == "limit-yes"
+                              else f"Declined: {p['label'].lower()} stays as it is.")
         from .agent.trader import ClaudeTrader
 
         out = ClaudeTrader(self.s.with_overrides(self.store), self.broker, self.store, client=object()).decide(

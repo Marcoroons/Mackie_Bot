@@ -83,15 +83,17 @@ def evaluate(item, close, days_by_market=None):
     start = pd.Timestamp(item["started"])
     if item.get("kind") == "day":
         net, trade_list = intraday.returns(item["recipe"], days_by_market, cost_pct=intraday.PAPER_COST_PCT)
-        held = None
+        held, spy = None, intraday.bench(days_by_market)
         fwd = net[net.index > start]
         trades = int((trade_list["date"] > start).sum()) if len(trade_list) else 0
     else:
         net, held = engine.returns(item["recipe"], close, cost=PAPER_COST)
+        spy = close["SPY"].pct_change() if "SPY" in close else pd.Series(dtype=float)
         fwd, held_fwd = net[net.index > start], held[held.index > start]
         trades = int((held_fwd.diff().abs() > 0.01).sum().sum()) if len(fwd) > 1 else 0
     days = len(fwd)
     equity = BOOK * (1 + fwd).cumprod()
+    spy_equity = BOOK * (1 + spy.reindex(fwd.index).fillna(0.0)).cumprod()  # SPY bought on the same day, for the chart
     growth = float(equity.iloc[-1] / BOOK - 1) if days else 0.0
     band = _band(net, start, days)
     past = net[net.index < start]
@@ -101,6 +103,8 @@ def evaluate(item, close, days_by_market=None):
             "worst_drop": _worst_drop(fwd), "backtest_worst_drop": _worst_drop(past), "band": band,
             "in_range": None if band is None else band["low"] <= growth <= band["high"],
             "equity": [[d.date().isoformat(), round(float(e), 2)] for d, e in equity.tail(260).items()],
+            "spy_equity": [[d.date().isoformat(), round(float(e), 2)] for d, e in spy_equity.tail(260).items()],
+            "spy_growth": float(spy_equity.iloc[-1] / BOOK - 1) if days else 0.0,
             "holdings": {} if last is None else {k: round(float(v), 3) for k, v in last.items() if abs(v) > 0.001},
             "as_of": fwd.index[-1].date().isoformat() if days else None}
 

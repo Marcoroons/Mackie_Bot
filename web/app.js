@@ -10,7 +10,7 @@ const tone = v => v == null ? "" : v < 0 ? "r" : "g";
 const info = tip => `<span class="info" data-tip="${esc(tip)}">i</span>`;
 
 let catalog = null;
-const state = {period: "1M", sfilter: "All", sel: null, strategies: null, labKey: "coach", busy: false, adays: 1, afilter: "All"};
+const state = {period: "1M", sfilter: "All", sel: null, strategies: null, labKey: "coach", busy: false, adays: 1, afilter: "All", rkind: "all", rstatus: "all", rsort: "validation", rsel: null, rshown: 50};
 
 // API
 
@@ -495,11 +495,22 @@ function paperCard(p) {
   const rows = p.strategies.map(x => `<div class="version" style="flex-direction:column;gap:6px" data-paper="${x.id}">
       <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(x.name)}</b><span class="pill ${PAPER_PILL[x.status][0]}">${PAPER_PILL[x.status][1]}</span></div>
       <div class="desc">${x.kind === "day" ? "Day trade" : "Swing"} · month ${x.months} of ${x.months_needed} · ${x.trades} of ${x.trades_needed} trades · ${ppct(x.growth)} on paper${x.band ? ` (backtest expected ${ppct(x.band.low)} to ${ppct(x.band.high)}, ${x.in_range ? "inside" : "outside"} that range)` : ""}</div>
+      ${x.equity && x.equity.length > 1 ? `<div>${chart([{points: x.spy_equity, color: "var(--slate)", dashed: true}, {points: x.equity, color: "var(--accent)"}], {height: 90})}
+        <div class="hint">$100k on paper: ${money(x.equity.at(-1)[1])}${x.spy_growth != null ? ` · SPY over the same days ${ppct(x.spy_growth)} (dashed)` : ""}${x.sharpe != null ? ` · Sharpe ${num(x.sharpe)}` : ""}${x.trial_id ? ` · <a href="#research" data-research-open="${x.trial_id}">research scores</a>` : ""}</div></div>` : ""}
       ${x.reason ? `<div class="hint">${esc(x.reason)}</div>` : ""}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}
       ${x.status === "awaiting" ? `<div style="display:flex;gap:8px"><button class="btn primary" data-paper-decide="1">Approve</button><button class="btn" data-paper-decide="0">Decline</button></div>` : ""}</div>`).join("");
   return `<div class="card"><h3 style="margin-bottom:4px">Paper desk ${info("Strategies that passed every research test run here exactly as coded, each in its own $100,000 paper book, scored every night on the day's prices. Swing strategies need 6 months and day strategies 3 (change it in Settings), then you approve or decline. A strategy that falls more than 1.5 times its worst backtest drop is retired automatically.")}</h3>
     <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
     ${rows || `<div class="empty">Nothing on paper yet. Strategies arrive here when they pass every research test.</div>`}</div>`;
+}
+function limitsCard(items) {
+  if (!items || !items.length) return "";
+  const pend = items.filter(p => p.status === "pending"), done = items.filter(p => p.status !== "pending").slice(0, 3);
+  return `<div class="card ${pend.length ? "waiting" : ""}"><h3 style="margin-bottom:4px">Limit changes Claude asked for ${info("Claude can't change a safety limit. When it thinks one is wrong, it asks with its evidence, and nothing changes unless you approve. A declined change can't be asked for again for a week.")}</h3>
+    ${pend.map(p => `<div class="version" style="flex-direction:column;gap:6px" data-limit="${p.id}"><b>${esc(p.label)}: ${esc(p.current_text)} → ${esc(p.value_text)}</b>
+      <div class="desc">${esc(p.reason)}</div><div class="hint">Asked by the ${esc(p.by)} ${when(p.ts)}</div>
+      <div style="display:flex;gap:8px"><button class="btn primary" data-limit-decide="1">Approve</button><button class="btn" data-limit-decide="0">Decline</button></div></div>`).join("")}
+    ${done.map(p => `<div class="version"><div class="f desc">${esc(p.label)}: ${esc(p.current_text)} → ${esc(p.value_text)}</div><span class="pill ${{approved: "g", declined: "r"}[p.status] || "m"}">${esc(cap(p.status))}</span></div>`).join("")}</div>`;
 }
 function researchCard(r) {
   const last = r.last;
@@ -508,7 +519,8 @@ function researchCard(r) {
     <div class="desc" style="margin-top:6px">${r.waiting ? "Tonight's batch is with Claude; the code tests it as soon as it's back." : last ? `Last batch ${when(last.ts)}: ${last.tested} tested${last.day_tested ? ` (${last.day_tested} day trades)` : ""}, ${last.promoted} promoted, $${num(last.cost)}.` : "The first batch goes out tonight."}</div>
     <div class="desc" style="margin-top:6px">Nothing is thrown away. ${r.near_misses ? `${r.near_misses} near-miss${r.near_misses === 1 ? " is" : "es are"} being optimised` : "No near-misses to optimise yet"}${r.improved_versions ? `, and ${r.improved_versions} improved version${r.improved_versions === 1 ? " has" : "s have"} been tested so far` : ""}. ${info("A near-miss came within 15% of SPY's validation Sharpe but failed a rule. Each night the code tunes its settings on the 1995-2012 data only, and Claude proposes improved versions that fix the reason it failed. Every improved version is tested like a new strategy.")}</div>
     ${r.improvements.length ? `<div class="hint" style="margin-top:6px">Best improvements (validation Sharpe): ${r.improvements.map(b => `${esc(b.parent)} ${b.before} → ${b.after}${b.how === "tuned" ? " (tuned)" : ""}`).join("; ")}</div>` : ""}
-    ${r.promoted.length ? `<div class="hint" style="margin-top:6px">Promoted: ${esc(r.promoted.map(p => p.name).join(", "))}</div>` : ""}</div>`;
+    ${r.promoted.length ? `<div class="hint" style="margin-top:6px">Promoted: ${esc(r.promoted.map(p => p.name).join(", "))}</div>` : ""}
+    <div style="margin-top:8px"><a class="btn" href="#research">Browse every strategy</a></div></div>`;
 }
 const when = ts => new Date(ts).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
 function actionHtml(a) {
@@ -593,6 +605,7 @@ async function renderClaude() {
           <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month${c.crypto.on ? ` · stocks $${num(c.spend.stocks)}, crypto $${num(c.spend.crypto)}` : ""}</div></div></div>
       </div>
       ${cryptoCard(c.crypto)}
+      ${limitsCard(c.limit_proposals)}
       ${paperCard(c.paper)}
       ${researchCard(c.research)}
       <div class="card"><h3 style="margin-bottom:4px">Stock positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
@@ -617,6 +630,15 @@ $("#claude-body").addEventListener("click", async e => {
     catch (err) { toast(err.message); }
     return renderClaude();
   }
+  const ld = e.target.closest("[data-limit-decide]");
+  if (ld) {
+    const approve = ld.dataset.limitDecide === "1";
+    try { await api(`/limits/${ld.closest("[data-limit]").dataset.limit}`, {method: "POST", body: {approve, note: ""}}); toast(approve ? "Approved: the new limit applies from Claude's next check." : "Declined: the limit stays as it is."); }
+    catch (err) { toast(err.message); }
+    return renderClaude();
+  }
+  const ro = e.target.closest("[data-research-open]");
+  if (ro) { state.rsel = Number(ro.dataset.researchOpen); return; }
   const pd = e.target.closest("[data-paper-decide]");
   if (pd) {
     const approve = pd.dataset.paperDecide === "1";
@@ -748,11 +770,61 @@ function applyTheme(p) {
 document.addEventListener("click", e => { const b = e.target.closest("[data-theme-set]"); if (b) applyTheme(b.dataset.themeSet); });
 try { applyTheme(localStorage.getItem("mackie-theme") || "light"); } catch (e) { applyTheme("light"); }
 
+// Research: every strategy tested
+
+const R_STATUS = [["all", "All"], ["promoted", "Passed every test"], ["near", "Near-misses"], ["improved", "Improved versions"], ["failed", "Failed"]];
+const R_PILL = {promoted: ["g", "Passed"], failed_holdout: ["r", "Failed locked test"], not_better: ["a", "Not better"], tested: ["m", "Failed"]};
+const sh = v => v == null ? "-" : num(v);
+const rankText = r => r.rank ? `#${r.rank.place.toLocaleString()} of ${r.rank.of.toLocaleString()} ${r.kind === "day" ? "day trades" : "swing"}` : "";
+async function renderResearch() {
+  const q = new URLSearchParams({kind: state.rkind, status: state.rstatus, sort: state.rsort, limit: state.rshown});
+  const r = await api(`/research?${q}`);
+  const c = r.counts;
+  $("#rfilters").innerHTML = R_STATUS.map(([k, l]) => `<button class="chip ${k === state.rstatus ? "on" : ""}" data-rs="${k}">${l}${c[k] != null ? ` ${c[k].toLocaleString()}` : ""}</button>`).join("")
+    + `<span class="grow"></span><select id="rsort" class="chip"><option value="validation">Best validation Sharpe</option><option value="edge">Most ahead of SPY</option><option value="newest">Newest</option></select>`;
+  $("#rsort").value = state.rsort;
+  $("#rlist").innerHTML = r.items.length ? r.items.map(x => `<div class="version" style="cursor:pointer;flex-direction:column;gap:4px${x.id === state.rsel ? ";background:var(--soft)" : ""}" data-rid="${x.id}">
+      <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1;min-width:0">${esc(x.name)}</b><span class="pill ac">${x.kind === "day" ? "Day" : "Swing"}</span>${x.near ? `<span class="pill a">Near-miss</span>` : R_PILL[x.status] ? `<span class="pill ${R_PILL[x.status][0]}">${R_PILL[x.status][1]}</span>` : ""}${x.paper ? `<span class="pill g">On paper</span>` : ""}</div>
+      <div class="desc">Validation Sharpe ${sh(x.sharpe)} vs SPY ${sh(x.spy_sharpe)}${x.trades != null ? ` · ${x.trades} trades` : ""} · ${esc(x.why)}${x.parent_id ? " · improved version" : ""}</div>
+      <div class="hint">${rankText(x)} · ${new Date(x.ts).toLocaleDateString([], {month: "short", day: "numeric"})}${x.origin === "tuned" ? " · tuned by code" : ""}</div></div>`).join("")
+    + (r.total > r.items.length ? `<button class="btn" id="rmore" style="margin-top:8px">Show more (${(r.total - r.items.length).toLocaleString()} left)</button>` : "")
+    : `<div class="empty">Nothing here yet. Strategies appear after each night's research batch.</div>`;
+  if (!state.rsel && r.items.length) state.rsel = r.items[0].id;
+  if (state.rsel) await renderResearchDetail(state.rsel);
+}
+const scoreRow = (label, years, s) => s ? `<div class="desc"><b>${label}</b> <span class="hint">${years}</span><br>Sharpe ${sh(s.sharpe)} vs SPY ${sh(s.spy_sharpe)} · ${ppct(s.growth)} a year · worst drop ${ppct(s.worst_drop)}${s.trades != null ? ` · ${s.trades.toLocaleString()} trades` : ""}</div>` : "";
+async function renderResearchDetail(id) {
+  const d = await api(`/research/${id}`);
+  const link = x => `<a href="#research" data-rid="${x.id}">${esc(x.name)}</a>`;
+  $("#rside").innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;gap:8px;align-items:center"><h3 style="flex:1">${esc(d.name)}</h3>${R_PILL[d.status] ? `<span class="pill ${R_PILL[d.status][0]}">${R_PILL[d.status][1]}</span>` : ""}</div>
+    ${d.hypothesis ? `<div class="desc"><b>Idea:</b> ${esc(d.hypothesis)}</div>` : ""}
+    ${d.rules ? `<div class="desc"><b>Rules:</b> ${esc(d.rules)}</div>` : ""}
+    <div class="desc"><b>Result:</b> ${esc(d.why)}.${d.rank ? ` Ranked ${rankText(d)} by validation Sharpe${d.rank.of > 1 ? `, better than ${Math.round(d.rank.beats * 100)}% of them` : ""}.` : ""}</div>
+    ${scoreRow("Training", d.years.train, d.scores.train)}${scoreRow("Validation", d.years.validation, d.scores.validation)}${scoreRow("Locked test", d.years.holdout, d.scores.holdout)}
+    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass the first three rules, once.</div>`}
+    ${d.paper ? `<div class="desc"><b>Paper desk:</b> ${esc(cap(d.paper.status))}. <a href="#claude">See it on the Claude page</a>.</div>` : ""}
+    ${d.parent ? `<div class="desc"><b>Improved from:</b> ${link(d.parent)} (validation Sharpe ${sh(d.parent.sharpe)})</div>` : ""}
+    ${d.children.length ? `<div class="desc"><b>Improved versions:</b> ${d.children.map(x => `${link(x)} (${sh(x.sharpe)}, ${esc(R_PILL[x.status]?.[1] || "tested")})`).join(", ")}</div>` : ""}</div>`;
+}
+$("#rkind").onclick = e => { const b = e.target.closest("[data-k]"); if (!b) return; state.rkind = b.dataset.k; state.rsel = null; state.rshown = 50; $$("#rkind button").forEach(x => x.classList.toggle("on", x === b)); renderResearch().catch(showError("#rlist")); };
+$("#rfilters").addEventListener("click", e => { const b = e.target.closest("[data-rs]"); if (!b) return; state.rstatus = b.dataset.rs; state.rsel = null; state.rshown = 50; renderResearch().catch(showError("#rlist")); });
+$("#rfilters").addEventListener("change", e => { if (e.target.id !== "rsort") return; state.rsort = e.target.value; state.rsel = null; renderResearch().catch(showError("#rlist")); });
+$("#v-research").addEventListener("click", e => {
+  if (e.target.id === "rmore") { state.rshown += 50; return renderResearch().catch(showError("#rlist")); }
+  const row = e.target.closest("[data-rid]");
+  if (!row) return;
+  e.preventDefault();
+  state.rsel = Number(row.dataset.rid);
+  $$("#rlist [data-rid]").forEach(x => x.style.background = Number(x.dataset.rid) === state.rsel ? "var(--soft)" : "");
+  renderResearchDetail(state.rsel).catch(showError("#rside"));
+});
+
 // Routing
 
 $("#period").onclick = e => { const b = e.target.closest("[data-p]"); if (!b) return; state.period = b.dataset.p; $$("#period button").forEach(x => x.classList.toggle("on", x === b)); renderHome().catch(showError("#home-body")); };
 const showError = sel => err => { if (!/log in/i.test(err.message)) $(sel).innerHTML = `<div class="err">${esc(err.message)}</div>`; };
-const views = {home: [renderHome, "#home-body"], claude: [renderClaude, "#claude-body"], strategies: [renderStrategies, "#slist"], lab: [renderLab, "#chatlog"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
+const views = {home: [renderHome, "#home-body"], claude: [renderClaude, "#claude-body"], research: [renderResearch, "#rlist"], strategies: [renderStrategies, "#slist"], lab: [renderLab, "#chatlog"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
 function route() {
   const v = (location.hash || "#home").slice(1), ok = views[v] ? v : "home";
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "v-" + ok));

@@ -154,3 +154,15 @@ def test_rsi_is_vectorised_without_changing_its_values():
         up, down = w[w > 0].sum(), -w[w < 0].sum()
         assert got[i] == pytest.approx(100.0 if down == 0 else 100 - 100 / (1 + up / down))
     assert np.isnan(got[:5]).all()
+
+
+def test_a_version_of_a_winner_must_be_ten_percent_better(days):
+    store = MemoryStore(verbose=False)
+    [won] = loop.score(store, days, [(FADE["name"], "h", stored(FADE))], {"model": "m"}, kind="day")
+    assert won["status"] == "promoted"
+    same = {**FADE, "name": "Gap fade 0.6%", "params": [{"name": "gap_pct", "value": 0.6}]}  # passes too, no better
+    [child] = loop.score(store, days, [(same["name"], "h", stored(same), won["id"], "improved")], {"model": "m"},
+                         kind="day")
+    assert child["validation"]["sharpe"] < optimise.UPGRADE * won["validation"]["sharpe"] and child.get("holdout")
+    assert child["status"] == "not_better" and child["failed_at"] == "upgrade"
+    assert optimise.near_misses(store.rows("research_trials"), 10) == []  # not a near-miss either
