@@ -6,7 +6,9 @@ Promotion rules (all in code, none up to Claude):
 1. Validation Sharpe beats SPY's over the same years.
 2. Deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
 3. Robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
-4. Then, once only, the holdout: promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
+4. Monte Carlo (mackie/research/montecarlo.py): resampling the validation years, it beats SPY's Sharpe in at least
+   80% of runs; a day trade must also still make money without its best 5% of trades.
+5. Then, once only, the holdout: promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
 
 Day-trade strategies (mackie/research/intraday.py) go through the same rules with their own engine and years, and
 also need enough trades. Each kind is deflated by its own number of trials.
@@ -14,7 +16,7 @@ also need enough trades. Each kind is deflated by its own number of trials.
 import numpy as np
 
 from ..store import now
-from . import engine, intraday
+from . import engine, intraday, montecarlo
 from .researcher import to_dict
 
 MIN_DSR = 0.95
@@ -35,7 +37,7 @@ def _passes_validation(t):
 
 
 def why_failed(t):
-    """Which rule a trial failed: no_result, validation, dsr, robust or holdout (None if it was promoted)."""
+    """Which rule a trial failed: no_result, validation, dsr, robust, monte_carlo or holdout (None if it was promoted)."""
     if t.get("failed_at") or t.get("status") == "promoted":
         return t.get("failed_at")
     v = t.get("validation")
@@ -100,7 +102,12 @@ def score(store, close, recipes, round_info, kind="swing"):
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
     for t in new:
         t["dsr"] = _dsr(t["validation"], len(everything), spread)
-        if _passes_validation(t) and _robust(t["recipe"], close, t["validation"]["sharpe"], lab):
+        passed = _passes_validation(t) and _robust(t["recipe"], close, t["validation"]["sharpe"], lab)
+        if passed:
+            t["monte_carlo"] = montecarlo.check(t, close, lab)
+            if not t["monte_carlo"]["passed"]:
+                passed, t["failed_at"] = False, "monte_carlo"
+        if passed:
             t["holdout"] = lab.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
             h = t["holdout"]
             beat = (h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]

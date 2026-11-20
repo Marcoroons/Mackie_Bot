@@ -184,6 +184,8 @@ How to work:
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
   counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
 - Costs matter most for day trades: an average trade has to clear {2 * COST_PCT:.2f}% comfortably.
+- A strategy must still make money without its best 5% of trades, and beat SPY in 80% of 1,000 reshuffles of
+  its validation years, so many small reliable wins beat a few big lucky ones.
 - Write short notes on what you've learned, for your next round."""
 
 FOCUS = [

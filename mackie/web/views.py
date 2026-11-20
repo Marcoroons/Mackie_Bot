@@ -297,7 +297,9 @@ def _paper_desk(store, s):
                       "band": st.get("band"), "in_range": st.get("in_range"), "worst_drop": st.get("worst_drop"),
                       "holdings": st.get("holdings", {}), "reason": x.get("reason"), "error": x.get("error"),
                       "trial_id": x.get("trial_id"), "sharpe": st.get("sharpe"), "spy_growth": st.get("spy_growth"),
-                      "equity": _thin(st.get("equity") or []), "spy_equity": _thin(st.get("spy_equity") or [])})
+                      "equity": _thin(st.get("equity") or []), "spy_equity": _thin(st.get("spy_equity") or []),
+                      "monte_carlo": st.get("monte_carlo"), "fan_low": st.get("fan_low") or [],
+                      "fan_high": st.get("fan_high") or []})
     order = {"awaiting": 0, "paper": 1, "graduated": 2, "retired": 3, "declined": 3}
     return {"strategies": sorted(items, key=lambda i: (order.get(i["status"], 9), i["started"])),
             "pipeline": pipeline(store)}
@@ -403,6 +405,7 @@ def _research_row(t, rank=None, paper=None):
             "why": "passed every test" if t.get("status") == "promoted" else REASONS.get(failed, ""),
             "ts": t.get("ts"), "train_sharpe": tr.get("sharpe"), "sharpe": v.get("sharpe"),
             "spy_sharpe": v.get("spy_sharpe"), "dsr": t.get("dsr"), "trades": v.get("trades"),
+            "monte_carlo": t.get("monte_carlo"),
             "rank": rank, "paper": paper}
 
 

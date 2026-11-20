@@ -34,6 +34,8 @@ How to work:
   proposals exploring different families.
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
   counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
+- The validation years are also reshuffled in month-long blocks 1,000 times; a strategy must beat SPY in 80% of
+  those runs, so an edge that comes from one lucky stretch fails.
 - Write short notes on what you've learned, for your next round."""
 
 

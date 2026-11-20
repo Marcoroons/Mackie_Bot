@@ -118,6 +118,8 @@ def test_research_page_lists_every_strategy_and_paper_desk_draws_against_spy(mon
     paper.update(store, settings(), closes())
     st = paper.strategies(store)[0]["stats"]
     assert len(st["spy_equity"]) == len(st["equity"]) > 30 and st["spy_growth"] is not None
+    mc = st["monte_carlo"]  # the backtest reshuffled over the same paper days: a range and a retire line
+    assert mc["low"] < mc["high"] and mc["rare_drop"] < 0 and st["fan_low"][-1][0] == st["equity"][-1][0]
 
     client = TestClient(create_app(settings(), store, FakeBroker()))
     page = client.get("/api/research").json()
