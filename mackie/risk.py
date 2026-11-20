@@ -62,8 +62,9 @@ class AgentGuard:
     MIN_PRICE = 5.0
     STOP_RANGE = (0.005, 0.10)
 
-    def __init__(self, settings, account, positions, peak_equity=None, trades_today=0, off_limits=()):
+    def __init__(self, settings, account, positions, peak_equity=None, trades_today=0, off_limits=(), max_exposure=None):
         self.s = settings
+        self.max_exposure = settings.max_exposure if max_exposure is None else max_exposure  # lower while stressed
         self.account = account
         self.positions = positions
         self.trades_today = trades_today
@@ -85,7 +86,9 @@ class AgentGuard:
             "your_budget": round(self.budget, 2),
             "max_in_one_position": round(eq * self.s.max_position_pct, 2),
             "max_loss_per_trade_at_stop": round(self.budget * self.s.risk_per_trade, 2),
-            "max_total_invested": round(eq * self.s.max_exposure, 2),
+            "max_total_invested": round(eq * self.max_exposure, 2),
+            **({"total_invested_cut_for_market_stress": f"{self.max_exposure / self.s.max_exposure:.0%} of the usual cap"}
+               if self.max_exposure < self.s.max_exposure else {}),
             "invested_now": round(self.invested, 2),
             "trades_left_today": max(0, self.s.max_trades_per_day - self.trades_today),
             "stop_pct_allowed": [self.STOP_RANGE[0] * 100, self.STOP_RANGE[1] * 100],
@@ -121,7 +124,7 @@ class AgentGuard:
         caps = {"the one-position cap": eq * self.s.max_position_pct,
                 "the loss-per-trade cap": self.budget * self.s.risk_per_trade / stop_pct,
                 "your budget": self.budget - self.invested,
-                "the total-invested cap": eq * self.s.max_exposure - self.invested,
+                "the total-invested cap": eq * self.max_exposure - self.invested,
                 "buying power": self.account["buying_power"]}
         allowed = min(caps.values())
         qty = math.floor(min(dollars, allowed) / price)

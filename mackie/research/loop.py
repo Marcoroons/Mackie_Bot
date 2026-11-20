@@ -8,7 +8,9 @@ Promotion rules (all in code, none up to Claude):
 3. Robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
 4. Monte Carlo (mackie/research/montecarlo.py): resampling the validation years, it beats SPY's Sharpe in at least
    80% of runs; a day trade must also still make money without its best 5% of trades.
-5. Then, once only, the holdout: promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
+5. Downturns (mackie/research/downturns.py): in every past sell-off inside its tested years, it lost no more than
+   SPY over the same dates.
+6. Then, once only, the holdout: promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
 
 Day-trade strategies (mackie/research/intraday.py) go through the same rules with their own engine and years, and
 also need enough trades. Each kind is deflated by its own number of trials.
@@ -16,7 +18,7 @@ also need enough trades. Each kind is deflated by its own number of trials.
 import numpy as np
 
 from ..store import now
-from . import engine, intraday, montecarlo
+from . import downturns, engine, intraday, montecarlo
 from .researcher import to_dict
 
 MIN_DSR = 0.95
@@ -37,7 +39,7 @@ def _passes_validation(t):
 
 
 def why_failed(t):
-    """Which rule a trial failed: no_result, validation, dsr, robust, monte_carlo or holdout (None if it was promoted)."""
+    """Which rule a trial failed: no_result, validation, dsr, robust, monte_carlo, downturn or holdout (None if it was promoted)."""
     if t.get("failed_at") or t.get("status") == "promoted":
         return t.get("failed_at")
     v = t.get("validation")
@@ -108,11 +110,16 @@ def score(store, close, recipes, round_info, kind="swing"):
             if not t["monte_carlo"]["passed"]:
                 passed, t["failed_at"] = False, "monte_carlo"
         if passed:
+            t["downturns"] = downturns.check(t, close, lab)
+            if not t["downturns"]["passed"]:
+                passed, t["failed_at"] = False, "downturn"
+        if passed:
             t["holdout"] = lab.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
             h = t["holdout"]
             beat = (h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
                     and h.get("enough_trades", True))
             t["status"] = "promoted" if beat else "failed_holdout"
+            t["downturns"]["locked"] = downturns.locked(t, close, lab)  # shown only, after the one locked test
             from .optimise import is_upgrade  # optimise imports this module, so not at the top
 
             parent = by_id.get(t.get("parent_id"))

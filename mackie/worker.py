@@ -66,6 +66,13 @@ def nightly(settings, store):
             days = _minute_days(settings)(markets)
         except Exception:
             print(f"minute bars failed\n{traceback.format_exc(limit=3)}")
+    if close is not None:
+        try:  # how stressed the market is, for the stocks desk's cap and the website
+            from .market import update as market_update
+
+            market_update(store, close)
+        except Exception:
+            print(f"market gauge failed\n{traceback.format_exc(limit=3)}")
     try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
         update(store, settings, close, days=days)
     except Exception:

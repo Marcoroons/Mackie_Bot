@@ -46,6 +46,7 @@ REASONS = {"no_result": "it never took a position",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
            "monte_carlo": "reshuffling its test years showed the edge over SPY was too often luck "
                           "(or, for a day trade, it needed its few best trades to make money)",
+           "downturn": "it lost more than SPY in a past sell-off",
            "holdout": "it failed the locked holdout test",
            "upgrade": "it passed every test but wasn't 10% better than the winner it tried to improve"}
 
@@ -58,7 +59,7 @@ def near_misses(trials, limit, skip=(), kind=None):
     out = []
     for t in trials:
         v = t.get("validation") or {}
-        if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in ("validation", "dsr", "robust", "monte_carlo")
+        if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in ("validation", "dsr", "robust", "monte_carlo", "downturn")
                 and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * v.get("spy_sharpe", 0)
                 and children[t["id"]] < MAX_CHILDREN):
             out.append(t)

@@ -30,6 +30,7 @@ EDITABLE = {
     "approval_mode": ("Claude's trades", None, None),
     "agent_daily_spend": ("Claude spend per day ($)", 0.5, 50),
     "max_exposure": ("Most invested at once", 0.25, 2.0),
+    "stress_exposure": ("Share of that allowed while the market is stressed", 0.25, 1.0),
     "max_trades_per_day": ("Claude trades per day", 1, 40),
     "crypto_enabled": ("Crypto desk", None, None),
     "crypto_daily_spend": ("Crypto desk spend per day ($)", 0.5, 20),
@@ -79,6 +80,7 @@ class Settings:
     agent_every_minutes: int = field(default_factory=lambda: int(_env("AGENT_EVERY_MINUTES", 20)))
     agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
     max_exposure: float = field(default_factory=lambda: _float("MAX_EXPOSURE", 1.0))  # total positions / equity
+    stress_exposure: float = field(default_factory=lambda: _float("STRESS_EXPOSURE", 0.5))  # share of max_exposure when stressed (mackie/market.py)
     max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
     trader_model: str = field(default_factory=lambda: _env("TRADER_MODEL", "claude-sonnet-5-5"))  # desks + chat
 

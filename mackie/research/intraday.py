@@ -186,6 +186,7 @@ How to work:
 - Costs matter most for day trades: an average trade has to clear {2 * COST_PCT:.2f}% comfortably.
 - A strategy must still make money without its best 5% of trades, and beat SPY in 80% of 1,000 reshuffles of
   its validation years, so many small reliable wins beat a few big lucky ones.
+- It must lose no more than SPY over the late-2018 sell-off, the 2020 Covid crash and the 2022 bear market.
 - Write short notes on what you've learned, for your next round."""
 
 FOCUS = [
