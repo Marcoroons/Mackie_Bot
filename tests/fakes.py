@@ -43,11 +43,29 @@ class FakeBroker:
         self.pos[symbol] = {"qty": qty, "avg_entry_price": price, "market_value": qty * price, "current_price": price, "unrealized_pl": 0.0}
 
     def market_order(self, symbol, side, qty=None, notional=None, client_order_id=None):
+        """Fills at once at latest_prices (plus `slip` per share, against the buyer or seller), adding to or
+        taking from any position in the symbol."""
         self.orders.append(("market", symbol, side, qty, notional))
-        if side == "buy":
-            self._fill(symbol, (notional or 0) / 100.0 if qty is None else qty)
+        price = self.latest_prices([symbol])[symbol]
+        q = (notional or 0) / price if qty is None else qty
+        signed = q if side == "buy" else -q
+        held = self.pos.get(symbol, {}).get("qty", 0.0) + signed
+        if abs(held) < 1e-9:
+            self.pos.pop(symbol, None)
+        else:
+            self._fill(symbol, held, price)
+        fill = price + (getattr(self, "slip", 0.0) if side == "buy" else -getattr(self, "slip", 0.0))
+        self.fills = getattr(self, "fills", {})
+        self.fills[client_order_id] = {"status": "filled", "filled_qty": q, "filled_avg_price": fill,
+                                       "symbol": symbol, "side": side, "qty": q, "client_order_id": client_order_id}
         return {"alpaca_order_id": str(len(self.orders)), "symbol": symbol, "side": side, "qty": qty, "notional": notional,
                 "status": "accepted", "client_order_id": client_order_id}
+
+    def order_by_client_id(self, client_order_id):
+        return dict(getattr(self, "fills", {}).get(client_order_id) or {"status": "new", "filled_qty": 0})
+
+    def cancel_orders(self, symbol, keep_prefix=None):
+        self.orders.append(("cancel", symbol, keep_prefix))
 
     def bracket_buy(self, symbol, qty, stop_price, target_price, client_order_id=None):
         self.orders.append(("bracket", symbol, "buy", qty, stop_price, target_price))

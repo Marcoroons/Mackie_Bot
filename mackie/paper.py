@@ -33,6 +33,9 @@ BOOK = 100_000.0
 PAPER_COST = 0.001  # per unit traded: twice the backtest's, for slippage
 DECAY = 1.5
 RARE_DROP_DAYS = 20  # the Monte Carlo retire line only applies after this many paper days
+# Statuses scored every night. Approved ("graduated") strategies keep being scored: the allocator reads their stats,
+# and one that decays is retired (the executor then sells its holdings).
+LIVE = ("paper", "awaiting", "shadow", "graduated")
 KINDS = {"swing": ("graduate_months_swing", "graduate_trades_swing"), "day": ("graduate_months_day", "graduate_trades_day")}
 
 
@@ -136,7 +139,7 @@ def day_markets(store):
     """The markets the day strategies on paper trade (for loading tonight's 5-minute bars)."""
     from .research.intraday import markets
 
-    return markets([s["recipe"] for s in strategies(store) if s.get("kind") == "day" and s["status"] in ("paper", "awaiting", "shadow")])
+    return markets([s["recipe"] for s in strategies(store) if s.get("kind") == "day" and s["status"] in LIVE])
 
 
 def update(store, settings, close, today=None, days=None):
@@ -148,7 +151,7 @@ def update(store, settings, close, today=None, days=None):
     today = today or now().date()
     items, changed = strategies(store), []
     for s in items:
-        if s["status"] not in ("paper", "awaiting", "shadow") or (days if s.get("kind") == "day" else close) is None:
+        if s["status"] not in LIVE or (days if s.get("kind") == "day" else close) is None:
             continue
         try:
             stats = evaluate(s, close, days)

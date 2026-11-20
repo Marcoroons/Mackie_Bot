@@ -93,6 +93,24 @@ const statusPill = s => `<span class="pill ${esc(s[1])}" title="${esc(s[2] || ""
 
 // Home
 
+// Where the money comes from: the account against SPY, split into the Claude desk and each approved strategy
+function moneyCard(m) {
+  if (!m || m.error || !m.periods) return "";
+  const P = [["today", "Today"], ["month", "This month"], ["start", "Since start"]];
+  const cell = v => `<td class="${tone(v)}" style="text-align:right;white-space:nowrap">${v == null ? "-" : `${v > 0 ? "+" : ""}${money(v)}`}</td>`;
+  const head = P.map(([, l]) => `<th style="text-align:right">${l}</th>`).join("");
+  const acct = `<tr><td><b>Account</b></td>${P.map(([k]) => `<td style="text-align:right;white-space:nowrap"><b class="${tone(m.periods[k].account_pct)}">${pct(m.periods[k].account_pct, 2)}</b></td>`).join("")}<td></td></tr>
+    <tr><td class="m">S&amp;P 500</td>${P.map(([k]) => `<td class="m" style="text-align:right">${pct(m.periods[k].spy_pct, 2)}</td>`).join("")}<td></td></tr>`;
+  const fills = f => f ? `${f.fills} fill${f.fills === 1 ? "" : "s"}, ${num(f.avg_slippage_bps, 1)} bp vs backtest` : "";
+  const rows = m.rows.map(r => `<tr><td><div style="font-weight:500">${esc(r.name)}</div>${r.key !== "claude" && r.reason ? `<div class="m wrap" style="font-size:12px">${esc(r.reason)}</div>` : ""}${r.fills ? `<div class="m" style="font-size:12px">${esc(fills(r.fills))}</div>` : ""}</td>
+      ${P.map(([k]) => cell(r[k])).join("")}<td class="m" style="text-align:right;white-space:nowrap">${pctPlain(r.share)}</td></tr>`).join("");
+  const sleeve = m.sleeve && m.sleeve.share > 0 ? `Approved strategies trade ${pctPlain(m.sleeve.share)} of the account (worth ${money(m.sleeve.equity)} now)${m.sleeve.cash_weight ? `, ${pctPlain(m.sleeve.cash_weight)} of it kept in cash` : ""}.` : "No strategy is approved yet, so the Claude desk trades the whole account.";
+  return `<div class="card"><h3 style="margin-bottom:4px">Where the money comes from ${info("Dollars made or lost by each part of the account. Approved strategies are tracked in their own ledger; the Claude desk is everything else. The last column is each part's share of the account.")}</h3>
+    <div class="m" style="font-size:13px;margin-bottom:8px">${esc(sleeve)}</div>
+    <div style="overflow-x:auto"><table class="tbl" style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:left"></th>${head}<th style="text-align:right">Share</th></tr></thead>
+    <tbody>${acct}${rows}</tbody></table></div></div>`;
+}
+
 async function renderHome() {
   const body = $("#home-body");
   const h = await api(`/home?period=${state.period}`);
@@ -132,6 +150,7 @@ async function renderHome() {
       <div class="card stat"><div class="label">Open positions</div><div class="v">${h.open_positions}</div><div class="h">Holdings right now</div></div>
       <div class="card stat"><div class="label">Risk used ${info("How much of today's loss limit (in Settings) has been used up. At 100% new trades stop for the day.")}</div><div class="v">${pctPlain(h.risk_used)}</div><div class="h">Of your daily loss limit</div></div>
     </div>
+    ${moneyCard(h.money)}
     <div class="row">
       <div class="card" style="flex:1;min-width:0"><div style="display:flex;align-items:center;margin-bottom:8px"><h3 style="flex:1">Who's trading</h3><a href="#strategies" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">Strategies</a></div>${trader}</div>
       <div class="col side"><div class="card"><h3 style="margin-bottom:8px">${h.trades_are_today ? "Today's trades" : "Latest trades"}</h3>${trades}</div>${claude}</div>
@@ -180,6 +199,9 @@ function drawPanel() {
         Test years: ${yr(r.growth)} vs SPY ${yr(r.spy_growth)}${r.cash_growth != null ? ` and cash ${yr(r.cash_growth)}` : ""}; Sharpe ${num(r.sharpe)} vs SPY ${num(r.spy_sharpe)}.<br>
         Locked test (2020 on): ${yr(r.holdout_growth)} vs SPY ${yr(r.holdout_spy_growth)}; Sharpe ${num(r.holdout_sharpe)} vs SPY ${num(r.holdout_spy_sharpe)}.<br>
         On paper: ${pct(p.growth)} vs SPY ${pct(p.spy_growth)}${p.band ? `; the backtest expected ${pct(p.band.low)} to ${pct(p.band.high)} by now` : ""}.</div>
+      ${p.status === "graduated" ? `<div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">Trading the account</div>
+        ${p.kind === "day" ? "Day strategies don't trade the account yet; this one keeps running on paper." : `Share of the strategy money: ${p.allocation == null ? "worked out tonight" : pctPlain(p.allocation)}${p.allocation_reason ? ` (${esc(p.allocation_reason)})` : ""}.<br>
+        Fills vs backtest: ${p.fills ? `${p.fills.fills} fills, on average ${num(p.fills.avg_slippage_bps, 1)} bp from the price the backtest assumes (${num(p.fills.vs_decision_bps, 1)} bp from the price when the order was sent)` : "no fills yet"}.`}</div>` : ""}
       ${p.reason ? `<div class="hint wrap">${esc(p.reason)}</div>` : ""}
       <div class="hint">${p.trial_id ? `<a href="#research" data-rid="${p.trial_id}" class="ac">See every test it took</a> · ` : ""}Approve or decline it on the <a href="#claude" class="ac">Claude page</a> once it's ready.</div>`;
   }
@@ -456,6 +478,7 @@ async function renderSettings() {
                 graduate_months_swing: "Months a swing strategy runs on paper before you're asked to approve it.",
                 graduate_trades_day: "Fewest paper trades a day-trading strategy needs before you're asked about it.",
                 graduate_trades_swing: "Fewest paper trades a swing strategy needs before you're asked about it.",
+                strategy_share: "Share of the account that approved swing strategies trade, split between them by the allocator. Taken only once a strategy is approved; the Claude desk keeps the rest.",
                 research_per_day: "How many strategies Claude designs each night for the code to backtest. About $0.40 per 100 on Sonnet, sent as one half-price batch."};
   const slider = (k, step, wrap) => { const l = s.limits[k], v = s.values[k];
     return `<div class="field" style="margin-bottom:18px"><label>${esc(l.label)} ${info(tips[k])}<span class="val" data-val="${k}">${fmtSetting(k, v)}</span></label>
@@ -478,7 +501,7 @@ async function renderSettings() {
         <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
       </div>
       <div class="card set"><h3>Research and paper</h3>
-        <div id="desk-limits">${slider("research_per_day", 10)}${slider("graduate_months_swing", 1)}${slider("graduate_months_day", 1)}${slider("graduate_trades_swing", 5)}${slider("graduate_trades_day", 10)}</div>
+        <div id="desk-limits">${slider("strategy_share", 0.05)}${slider("research_per_day", 10)}${slider("graduate_months_swing", 1)}${slider("graduate_months_day", 1)}${slider("graduate_trades_swing", 5)}${slider("graduate_trades_day", 10)}</div>
       </div>
       <div class="card set"><h3>Trading</h3>
         <div class="toggle-row"><div class="f"><b>Bots are trading</b><div class="desc" style="margin-top:2px">Turn off to stop all new trades at once. Open positions keep their stops and can still be closed.</div></div><button class="switch ${s.values.trading_enabled ? "on" : ""}" id="trading"></button></div>

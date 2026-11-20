@@ -171,8 +171,27 @@ class AlpacaBroker:
             time.sleep(0.5)
         return _order_dict(self.trading.close_position(symbol))
 
+    def cancel_orders(self, symbol, keep_prefix=None):
+        """Cancel the symbol's open orders, except those whose client_order_id starts with keep_prefix (the
+        approved strategies' orders, mackie/executor.py), and wait for the cancels to finish."""
+        mine = lambda o: o.symbol == symbol and not (keep_prefix and (o.client_order_id or "").startswith(keep_prefix))  # noqa: E731
+        for o in self.trading.get_orders():
+            if mine(o):
+                self.trading.cancel_order_by_id(o.id)
+        for _ in range(10):
+            if not any(mine(o) for o in self.trading.get_orders()):
+                break
+            time.sleep(0.5)
 
-def _order_dict(order):
+    def order_by_client_id(self, client_order_id):
+        """An order's status and fill (filled_qty, filled_avg_price), found by the id the bot gave it."""
+        o = self.trading.get_order_by_client_id(client_order_id)
+        filled, avg = getattr(o, "filled_qty", None), getattr(o, "filled_avg_price", None)
+        return {**_order_dict(o), "filled_qty": float(filled) if filled else 0.0,
+                "filled_avg_price": float(avg) if avg else None}
+
+
+def _order_dict(order):  # the keys match the orders table's columns
     return {
         "alpaca_order_id": str(order.id),
         "symbol": order.symbol,

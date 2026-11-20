@@ -9,7 +9,8 @@ from ..store import now
 ET = ZoneInfo("America/New_York")
 PERIODS = {"1W": 7, "1M": 30, "1Y": 365, "All": None}
 # Who placed an order. The first three are the old code bots (removed in Nov 2026); their past orders keep the names.
-BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader", "claude": "Claude"}
+BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader", "claude": "Claude",
+             "strategies": "Approved strategies"}
 
 
 def _t(v):
@@ -49,6 +50,12 @@ def home(store, s, period="1M"):
     out["trades_are_today"] = bool(today)
     rounds = store.recent("research_rounds", "ts", limit=1)
     out["claude"] = rounds[0]["notes"][:600] if rounds and rounds[0].get("notes") else None
+    try:  # where the money comes from: the Claude desk and each approved strategy (mackie/executor.py)
+        from ..executor import money_split
+
+        out["money"] = money_split(store)
+    except Exception as e:  # the split is nice to have; the home page must still load
+        out["money"] = {"error": str(e)[:200]}
     if not eq:
         out["empty"] = True
         return out
@@ -128,7 +135,9 @@ def claude_page(store, s, broker=None):
     positions = []
     if broker is not None:
         try:
-            for sym, p in broker.positions().items():
+            from ..executor import desk_view
+
+            for sym, p in desk_view(store, broker.positions()).items():  # the desk's own shares only
                 m = mine.get(sym, {})
                 positions.append({"symbol": sym, "qty": p["qty"], "side": "short" if p["qty"] < 0 else "long",
                                   "price": p["current_price"], "entry": p["avg_entry_price"], "pl": p["unrealized_pl"],
@@ -196,8 +205,11 @@ def _limit_proposals(store):
 
 
 def _paper_desk(store, s):
+    from ..allocator import current as current_allocation
+    from ..executor import fills_vs_backtest
     from ..paper import needs, pipeline, strategies
 
+    fills, alloc = fills_vs_backtest(store), current_allocation(store)
     items = []
     for x in strategies(store):
         if str(x["status"]).startswith("shadow"):  # shadows are shown on the Research page's rule checks
@@ -214,7 +226,10 @@ def _paper_desk(store, s):
                       "trial_id": x.get("trial_id"), "sharpe": st.get("sharpe"), "spy_growth": st.get("spy_growth"),
                       "equity": _thin(st.get("equity") or []), "spy_equity": _thin(st.get("spy_equity") or []),
                       "monte_carlo": st.get("monte_carlo"), "fan_low": st.get("fan_low") or [],
-                      "fan_high": st.get("fan_high") or []})
+                      "fan_high": st.get("fan_high") or [],
+                      "allocation": (alloc.get("weights") or {}).get(str(x["id"])),
+                      "allocation_reason": (alloc.get("reasons") or {}).get(str(x["id"])),
+                      "fills": fills.get(str(x["id"]))})
     order = {"awaiting": 0, "paper": 1, "graduated": 2, "retired": 3, "declined": 3}
     return {"strategies": sorted(items, key=lambda i: (order.get(i["status"], 9), i["started"])),
             "pipeline": pipeline(store)}
@@ -374,7 +389,8 @@ def paper_cards(store, s):
                      "cash": "", "when": "", "direction": "", "warning": None}
         out.append({**{k: item[k] for k in ("id", "name", "kind", "status", "started", "months", "months_needed",
                                              "trades", "trades_needed", "growth", "spy_growth", "worst_drop", "reason",
-                                             "trial_id", "in_range", "band")},
+                                             "trial_id", "in_range", "band", "allocation", "allocation_reason",
+                                             "fills")},
                     "title": item["name"].replace("_", " "), "idea": raw.get("hypothesis"), "plain": plain,
                     "research": {"sharpe": v.get("sharpe"), "spy_sharpe": v.get("spy_sharpe"), "growth": v.get("growth"),
                                  "spy_growth": v.get("spy_growth"), "cash_growth": v.get("cash_growth"),

@@ -41,6 +41,7 @@ EDITABLE = {
     "max_position_pct": ("Most in one position", 0.05, 0.5),
     "daily_loss_limit": ("Daily loss limit", 0.005, 0.05),
     "max_drawdown": ("Biggest allowed drop", 0.05, 0.3),
+    "strategy_share": ("Share of the account for approved strategies", 0.0, 0.9),
 }
 
 
@@ -98,6 +99,10 @@ class Settings:
     graduate_months_swing: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_SWING", 2)))
     graduate_trades_day: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_DAY", 100)))
     graduate_trades_swing: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_SWING", 30)))
+
+    # Executor (mackie/executor.py): the share of the account approved swing strategies trade (the strategy sleeve),
+    # taken only once a strategy is approved. The Claude desk keeps the rest.
+    strategy_share: float = field(default_factory=lambda: _float("STRATEGY_SHARE", 0.5))
 
     @property
     def crypto_on(self):

@@ -50,6 +50,7 @@ def test_password_and_home(setup):
     assert h["value"] == 102_340 and h["spy_value"] == pytest.approx(101_000)
     assert h["trades_today"] == 1 and h["trades"][0]["what"] == "12 QQQ" and h["trades"][0]["bot"] == "Claude"
     assert "bots" not in h and h["trader"]["share"] == 1.0
+    assert h["money"]["rows"][0]["key"] == "claude"  # where the money comes from
 
 
 def test_lab_is_gone(setup):

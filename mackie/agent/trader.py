@@ -165,10 +165,19 @@ class ClaudeTrader:
         today = et_day_start()
         trades = [o for o in self.store.recent("orders", ts_col="submitted_at", since=today)
                   if o.get("bot") == self.BOT and o.get("status") != "rejected_by_risk" and o.get("side") != "close"]
+        from ..executor import desk_fraction, sleeve_symbols
         from ..market import exposure_cap
 
+        # positions are the desk's own (desk_positions); the approved strategies' symbols are off limits
         return AgentGuard(self.s, account, positions, self.store.peak_equity(), len(trades),
-                          max_exposure=exposure_cap(self.s, self.store))
+                          off_limits=sleeve_symbols(self.store), max_exposure=exposure_cap(self.s, self.store),
+                          share=desk_fraction(self.store))
+
+    def desk_positions(self):
+        """The account's positions minus the approved strategies' shares (mackie/executor.py)."""
+        from ..executor import desk_view
+
+        return desk_view(self.store, self.broker.positions())
 
     def context(self, kind, account, positions, guard):
         t = now().astimezone(ET)
@@ -311,7 +320,7 @@ class ClaudeTrader:
             return {"ok": True, "status": "declined"}
         if not self.broker.clock()["is_open"]:
             return {"ok": False, "why": "the market is closed, so it can't trade now"}
-        account, positions = self.broker.account(), self.broker.positions()
+        account, positions = self.broker.account(), self.desk_positions()
         guard = self._guard(account, positions)
         guard.trades_today = max(0, guard.trades_today)
         a = {k: p[k] for k in ("symbol", "direction", "dollars", "stop_pct", "target_pct", "hold", "reason")}
@@ -358,10 +367,20 @@ class ClaudeTrader:
         return {"done": True, "qty": qty, "price": price, "stop": round(stop, 2), "target": round(target, 2), "note": why}
 
     def close(self, symbol, reason, run_id=None):
+        from ..executor import PREFIX, sleeve_qty
+
         symbol = symbol.upper()
-        if symbol not in self.broker.positions():
+        mine = self.desk_positions().get(symbol)
+        if not mine:
             return {"done": False, "why": f"not holding {symbol}"}
-        order = self.broker.close_position(symbol)
+        if sleeve_qty(self.store.get_state("strategy_book") or {}).get(symbol):
+            # the approved strategies hold this symbol too: cancel only the desk's stop and target, sell only its shares
+            self.broker.cancel_orders(symbol, keep_prefix=PREFIX)
+            qty = mine["qty"]
+            order = self.broker.market_order(symbol, "sell" if qty > 0 else "buy", qty=abs(qty),
+                                             client_order_id=f"claude-close-{symbol}-{now():%Y%m%d%H%M%S}")
+        else:
+            order = self.broker.close_position(symbol)
         self.store.insert("orders", {**order, "bot": self.BOT, "side": "close", "submitted_at": now(),
                                      "reason": reason[:1000], "details": {"agent_run": run_id}})
         state = self.store.get_state(self.STATE)
@@ -409,7 +428,7 @@ class ClaudeTrader:
         run = self.store.insert("agent_runs", {"ts": now(), "kind": kind, "status": "running", "cost": 0,
                                                "desk": self.DESK})
         run_id = run["id"] if run else None
-        account, positions = self.broker.account(), self.broker.positions()
+        account, positions = self.broker.account(), self.desk_positions()
         state = self.store.get_state(self.STATE)
         if any(s not in positions for s in state.get("positions", {})):  # a stop or target filled at Alpaca
             state["positions"] = {s: p for s, p in state["positions"].items() if s in positions}
@@ -505,9 +524,9 @@ def close_day_trades(settings, broker, store, t=None):
     if t.time() < DAY_CLOSE:
         return []
     state = store.get_state("claude")
-    held = broker.positions()
-    day = [s for s, p in state.get("positions", {}).items() if p.get("hold") == "day" and s in held]
     trader = ClaudeTrader(settings, broker, store, client=object())  # closing needs no API calls
+    held = trader.desk_positions()
+    day = [s for s, p in state.get("positions", {}).items() if p.get("hold") == "day" and s in held]
     return [s for s in day if trader.close(s, "day trade: sold before the close (15:50 ET rule)")["done"]]
 
 
