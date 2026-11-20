@@ -1,3 +1,4 @@
+# Manual only since 2026-11-21: the Railway worker runs this, so a schedule here only used up Actions minutes.
 # Claude strategy research: each run asks Claude for new strategy recipes, backtests them on ETF history back to
 # 1995, and promotes only the ones that also beat SPY on years Claude never saw. Results show on the dashboard's
 # Research page. One run is one Claude call (well under a dollar). Pause it with Actions > Strategy research >
@@ -5,8 +6,6 @@
 name: Strategy research
 
 on:
-  schedule:
-    - cron: "0 6 * * *"  # every night
   workflow_dispatch:
     inputs:
       per_round:
