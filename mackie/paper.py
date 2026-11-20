@@ -15,7 +15,11 @@ Gates, all in code:
   Telegram and on the Claude page. Nothing graduates on its own.
 - In range: the backtest says what a stretch this long usually looks like (the 5th to 95th percentile of every
   stretch of the same length before paper trading started). Paper results outside that are flagged at approval.
-- Decay: a strategy whose paper drop is more than 1.5 times its worst backtest drop is retired, with a message.
+- Range of outcomes (Monte Carlo, mackie/research/montecarlo.py): the backtest resampled over the same number of
+  days gives the band paper should sit in and a fan for the chart, plus the drop it should see less than 1% of
+  the time.
+- Decay: a strategy is retired, with a message, if its paper drop is more than 1.5 times its worst backtest drop,
+  or (after 20 days) worse than that 1-in-100 Monte Carlo drop.
 """
 import numpy as np
 
@@ -25,6 +29,7 @@ STATE = "paper_desk"
 BOOK = 100_000.0
 PAPER_COST = 0.001  # per unit traded: twice the backtest's, for slippage
 DECAY = 1.5
+RARE_DROP_DAYS = 20  # the Monte Carlo retire line only applies after this many paper days
 KINDS = {"swing": ("graduate_months_swing", "graduate_trades_swing"), "day": ("graduate_months_day", "graduate_trades_day")}
 
 
@@ -78,7 +83,7 @@ def evaluate(item, close, days_by_market=None):
     Day strategies use the 5-minute days by market instead of the daily closes."""
     import pandas as pd
 
-    from .research import engine, intraday
+    from .research import engine, intraday, montecarlo
 
     start = pd.Timestamp(item["started"])
     if item.get("kind") == "day":
@@ -98,10 +103,16 @@ def evaluate(item, close, days_by_market=None):
     band = _band(net, start, days)
     past = net[net.index < start]
     last = held.iloc[-1] if held is not None and len(held) else None
+    mc = montecarlo.outcomes(past, days)
+    fan = {}
+    if mc:  # the 5th and 95th percentile paths as book values on the paper dates, for the chart
+        dates = [fwd.index[n - 1].date().isoformat() for n, *_ in mc["fan"]]
+        fan = {k: [[d, round(BOOK * (1 + row[i]), 2)] for d, row in zip(dates, mc["fan"])] for k, i in (("fan_low", 1), ("fan_high", 3))}
     return {"days": days, "trades": trades, "growth": growth,
             "sharpe": float(fwd.mean() / fwd.std() * np.sqrt(252)) if days >= 20 and fwd.std() > 0 else None,
             "worst_drop": _worst_drop(fwd), "backtest_worst_drop": _worst_drop(past), "band": band,
             "in_range": None if band is None else band["low"] <= growth <= band["high"],
+            "monte_carlo": {k: v for k, v in mc.items() if k != "fan"} if mc else None, **fan,
             "equity": [[d.date().isoformat(), round(float(e), 2)] for d, e in equity.tail(260).items()],
             "spy_equity": [[d.date().isoformat(), round(float(e), 2)] for d, e in spy_equity.tail(260).items()],
             "spy_growth": float(spy_equity.iloc[-1] / BOOK - 1) if days else 0.0,
@@ -143,11 +154,18 @@ def update(store, settings, close, today=None, days=None):
         s["stats"] = stats
         months, min_trades = needs(settings, s["kind"])
         s["months"] = months_since(s["started"], today)
-        bt_drop = stats["backtest_worst_drop"]
+        bt_drop, mc = stats["backtest_worst_drop"], stats.get("monte_carlo") or {}
+        rare = mc.get("rare_drop") if stats["days"] >= RARE_DROP_DAYS else None
         if bt_drop < 0 and stats["worst_drop"] < DECAY * bt_drop:
-            s.update(status="retired", decided=now().isoformat(),
-                     reason=f"Fell {-stats['worst_drop']:.1%} on paper, more than 1.5x its worst backtest drop "
-                            f"({-bt_drop:.1%}).")
+            reason = (f"Fell {-stats['worst_drop']:.1%} on paper, more than 1.5x its worst backtest drop "
+                      f"({-bt_drop:.1%}).")
+        elif rare is not None and rare < 0 and stats["worst_drop"] < rare:
+            reason = (f"Fell {-stats['worst_drop']:.1%} in {stats['days']} paper days. Reshuffling its backtest, a drop "
+                      f"that deep happens less than 1% of the time ({-rare:.1%}).")
+        else:
+            reason = None
+        if reason:
+            s.update(status="retired", decided=now().isoformat(), reason=reason)
             changed.append((s, "retired"))
             notify(f"Paper strategy retired: {s['name']}", "A paper strategy was retired. Tap to see why.",
                    detail=s["reason"], store=store)
@@ -175,6 +193,10 @@ def describe(s):
                      f"paper is {verdict} that range.")
     if st.get("sharpe") is not None:
         lines.append(f"Paper Sharpe {st['sharpe']:.2f}.")
+    mc = st.get("monte_carlo")
+    if mc:
+        lines.append(f"Reshuffling the backtest over {mc['days']} days: {mc['low']:+.1%} to {mc['high']:+.1%}, "
+                     f"losing money {mc['loss_chance']:.0%} of the time.")
     lines.append("Approve to mark it ready for real money (small size first), or decline to retire it.")
     return " ".join(lines)
 

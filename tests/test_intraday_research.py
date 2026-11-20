@@ -75,6 +75,7 @@ def test_day_strategies_pass_the_same_gates_and_join_the_paper_desk(days):
                      {"model": "m"}, kind="day")
     by = {t["name"]: t for t in new}
     assert by["Gap fade"]["status"] == "promoted" and by["Gap fade"]["holdout"]
+    assert by["Gap fade"]["monte_carlo"]["passed"] and by["Gap fade"]["monte_carlo"]["without_lucky"] > 0
     assert by["ORB"]["failed_at"] in ("validation", "dsr", "robust") and "holdout" not in by["ORB"]
     assert by["Rare fade"]["failed_at"] == "validation" and not by["Rare fade"]["validation"]["enough_trades"]
 

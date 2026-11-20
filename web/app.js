@@ -490,16 +490,23 @@ function reportCard(r) {
 }
 const PAPER_PILL = {awaiting: ["g", "Your decision"], paper: ["m", "On paper"], graduated: ["g", "Approved"], retired: ["r", "Retired"], declined: ["r", "Declined"]};
 const ppct = v => v == null ? "-" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+// Puts a sparse series on the dates of `ref` (each point takes the latest value at or before its date)
+function alignTo(ref, pts) {
+  if (!pts || !pts.length) return [];
+  let j = -1;
+  return ref.map(([d]) => { while (j + 1 < pts.length && pts[j + 1][0] <= d) j++; return [d, j >= 0 ? pts[j][1] : null]; });
+}
+const mcText = m => m ? `Reshuffling its backtest over ${m.days} days: usually ${ppct(m.low)} to ${ppct(m.high)}, losing money ${Math.round(m.loss_chance * 100)}% of the time; a drop past ${ppct(m.rare_drop)} would retire it` : "";
 function paperCard(p) {
   const f = p.pipeline;
   const rows = p.strategies.map(x => `<div class="version" style="flex-direction:column;gap:6px" data-paper="${x.id}">
       <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(x.name)}</b><span class="pill ${PAPER_PILL[x.status][0]}">${PAPER_PILL[x.status][1]}</span></div>
       <div class="desc">${x.kind === "day" ? "Day trade" : "Swing"} · month ${x.months} of ${x.months_needed} · ${x.trades} of ${x.trades_needed} trades · ${ppct(x.growth)} on paper${x.band ? ` (backtest expected ${ppct(x.band.low)} to ${ppct(x.band.high)}, ${x.in_range ? "inside" : "outside"} that range)` : ""}</div>
-      ${x.equity && x.equity.length > 1 ? `<div>${chart([{points: x.spy_equity, color: "var(--slate)", dashed: true}, {points: x.equity, color: "var(--accent)"}], {height: 90})}
-        <div class="hint">$100k on paper: ${money(x.equity.at(-1)[1])}${x.spy_growth != null ? ` · SPY over the same days ${ppct(x.spy_growth)} (dashed)` : ""}${x.sharpe != null ? ` · Sharpe ${num(x.sharpe)}` : ""}${x.trial_id ? ` · <a href="#research" data-research-open="${x.trial_id}">research scores</a>` : ""}</div></div>` : ""}
+      ${x.equity && x.equity.length > 1 ? `<div>${chart([{points: x.spy_equity, color: "var(--slate)", dashed: true}, {points: alignTo(x.equity, x.fan_low), color: "var(--line)", dashed: true}, {points: alignTo(x.equity, x.fan_high), color: "var(--line)", dashed: true}, {points: x.equity, color: "var(--accent)"}], {height: 90})}
+        <div class="hint">$100k on paper: ${money(x.equity.at(-1)[1])}${x.spy_growth != null ? ` · SPY over the same days ${ppct(x.spy_growth)} (dashed)` : ""}${x.sharpe != null ? ` · Sharpe ${num(x.sharpe)}` : ""}${x.trial_id ? ` · <a href="#research" data-research-open="${x.trial_id}">research scores</a>` : ""}</div>${x.monte_carlo ? `<div class="hint">${esc(mcText(x.monte_carlo))}. Light dashed lines: the usual range.</div>` : ""}</div>` : ""}
       ${x.reason ? `<div class="hint">${esc(x.reason)}</div>` : ""}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}
       ${x.status === "awaiting" ? `<div style="display:flex;gap:8px"><button class="btn primary" data-paper-decide="1">Approve</button><button class="btn" data-paper-decide="0">Decline</button></div>` : ""}</div>`).join("");
-  return `<div class="card"><h3 style="margin-bottom:4px">Paper desk ${info("Strategies that passed every research test run here exactly as coded, each in its own $100,000 paper book, scored every night on the day's prices. Swing strategies need 6 months and day strategies 3 (change it in Settings), then you approve or decline. A strategy that falls more than 1.5 times its worst backtest drop is retired automatically.")}</h3>
+  return `<div class="card"><h3 style="margin-bottom:4px">Paper desk ${info("Strategies that passed every research test run here exactly as coded, each in its own $100,000 paper book, scored every night on the day's prices. Swing strategies need 6 months and day strategies 3 (change it in Settings), then you approve or decline. A strategy that falls more than 1.5 times its worst backtest drop, or deeper than its backtest reshuffled 1,000 times does 99% of the time, is retired automatically.")}</h3>
     <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
     ${rows || `<div class="empty">Nothing on paper yet. Strategies arrive here when they pass every research test.</div>`}</div>`;
 }
@@ -802,7 +809,8 @@ async function renderResearchDetail(id) {
     ${d.rules ? `<div class="desc"><b>Rules:</b> ${esc(d.rules)}</div>` : ""}
     <div class="desc"><b>Result:</b> ${esc(d.why)}.${d.rank ? ` Ranked ${rankText(d)} by validation Sharpe${d.rank.of > 1 ? `, better than ${Math.round(d.rank.beats * 100)}% of them` : ""}.` : ""}</div>
     ${scoreRow("Training", d.years.train, d.scores.train)}${scoreRow("Validation", d.years.validation, d.scores.validation)}${scoreRow("Locked test", d.years.holdout, d.scores.holdout)}
-    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass the first three rules, once.</div>`}
+    ${d.monte_carlo ? `<div class="desc"><b>Monte Carlo:</b> beat SPY in ${Math.round((d.monte_carlo.edge_chance || 0) * 100)}% of 1,000 reshuffles of its validation years (needs ${Math.round(d.monte_carlo.need * 100)}%)${d.monte_carlo.without_lucky != null ? `; without its best 5% of trades it made ${ppct(d.monte_carlo.without_lucky)}` : ""}${d.monte_carlo.shuffled_drop != null ? `; the same trades in a bad order drop ${ppct(d.monte_carlo.shuffled_drop)}` : ""}.</div>` : ""}
+    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass the first four rules, once.</div>`}
     ${d.paper ? `<div class="desc"><b>Paper desk:</b> ${esc(cap(d.paper.status))}. <a href="#claude">See it on the Claude page</a>.</div>` : ""}
     ${d.parent ? `<div class="desc"><b>Improved from:</b> ${link(d.parent)} (validation Sharpe ${sh(d.parent.sharpe)})</div>` : ""}
     ${d.children.length ? `<div class="desc"><b>Improved versions:</b> ${d.children.map(x => `${link(x)} (${sh(x.sharpe)}, ${esc(R_PILL[x.status]?.[1] || "tested")})`).join(", ")}</div>` : ""}</div>`;
