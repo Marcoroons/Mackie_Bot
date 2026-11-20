@@ -179,9 +179,17 @@ class Bot:
         last_batch = (self.store.get_state("research_factory") or {}).get("last")
         if last_batch:
             lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']}")
+        beat = (self.store.get_state("worker") or {}).get("heartbeat")
+        lines.append(f"Worker last checked in: {str(beat)[:16].replace('T', ' ')} UTC" if beat else "Worker: no check-in recorded")
+        g = self.store.get_state("market_stress") or {}
+        if g.get("level"):
+            lines.append(f"Market mood: {g['level']} (as of {g.get('as_of')})")
         last = next((r for r in self.store.recent("agent_runs", limit=20) if r.get("kind") != "chat"), None)
+        if last:
+            lines.append(f"\nLast desk run: {last.get('kind')} at {str(last.get('ts'))[:16].replace('T', ' ')} UTC, "
+                         f"{last.get('status')}")
         if last and last.get("summary"):
-            lines.append(f"\nLast check: {last['summary'][:600]}")
+            lines.append(f"Last check: {last['summary'][:600]}")
         from .agent.desk import active
 
         if active(self.store):

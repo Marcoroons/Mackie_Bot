@@ -295,6 +295,8 @@ def _paper_desk(store, s):
 
     items = []
     for x in strategies(store):
+        if str(x["status"]).startswith("shadow"):  # shadows are shown on the Research page's rule checks
+            continue
         if x["status"] in ("retired", "declined") and x.get("decided", "") < (now() - timedelta(days=30)).isoformat():
             continue
         st = x.get("stats") or {}
@@ -491,3 +493,17 @@ def research_detail(store, trial_id):
             "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
             "children": [_research_row(x, ranks.get(x.get("id")), paper.get(x.get("id")))
                          for x in trials if x.get("parent_id") == trial_id]}
+
+
+def rule_checks(store):
+    """The Research page's checks on the rules: the pass-rate funnel, the known strategies, and the shadows."""
+    from ..paper import strategies
+    from ..research.checks import CALIBRATION, funnel, shadow_report
+
+    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
+    shadows = [{"id": x["id"], "trial_id": x.get("trial_id"), "name": x["name"], "kind": x["kind"], "status": x["status"],
+                "failed_at": x.get("failed_at"), "months": x.get("months", 0), "growth": (x.get("stats") or {}).get("growth"),
+                "spy_growth": (x.get("stats") or {}).get("spy_growth"), "verdict": x.get("verdict")}
+               for x in strategies(store) if str(x.get("status", "")).startswith("shadow")]
+    return {"funnel": funnel(trials), "calibration": store.get_state(CALIBRATION) or None,
+            "shadows": {**shadow_report(store), "items": shadows[-20:]}}

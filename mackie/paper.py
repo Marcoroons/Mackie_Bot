@@ -18,6 +18,9 @@ Gates, all in code:
 - Range of outcomes (Monte Carlo, mackie/research/montecarlo.py): the backtest resampled over the same number of
   days gives the band paper should sit in and a fan for the chart, plus the drop it should see less than 1% of
   the time.
+- Shadows (mackie/research/checks.py): strategies that failed only a late research rule also run here, marked
+  "shadow", to measure whether those rules throw away good strategies. They never graduate: after the same months
+  they get a verdict (made money? beat SPY?) and stop.
 - Decay: a strategy is retired, with a message, if its paper drop is more than 1.5 times its worst backtest drop,
   or (after 20 days) worse than that 1-in-100 Monte Carlo drop.
 """
@@ -42,15 +45,17 @@ def _save(store, items):
     store.set_state(STATE, {**state, "strategies": items})
 
 
-def add(store, trial, kind="swing"):
-    """Puts a strategy that passed research on the paper desk (once per trial). Returns it."""
+def add(store, trial, kind="swing", status="paper"):
+    """Puts a strategy that passed research on the paper desk (once per trial). Returns it.
+    status "shadow" = it failed a late rule and runs only to check that rule (never graduates)."""
     items = strategies(store)
     found = next((s for s in items if trial.get("id") and s.get("trial_id") == trial.get("id")), None)
     if found:
         return found
     v, h = trial.get("validation") or {}, trial.get("holdout") or {}
     item = {"id": max([s["id"] for s in items] or [0]) + 1, "trial_id": trial.get("id"), "name": trial["name"][:80],
-            "kind": kind, "recipe": trial["recipe"], "hypothesis": trial.get("hypothesis"), "status": "paper",
+            "kind": kind, "recipe": trial["recipe"], "hypothesis": trial.get("hypothesis"), "status": status,
+            "failed_at": trial.get("failed_at") if status == "shadow" else None,
             "started": now().date().isoformat(), "added": now().isoformat(),
             "research": {"validation_sharpe": v.get("sharpe"), "holdout_sharpe": h.get("sharpe"),
                          "spy_sharpe": h.get("spy_sharpe")}}
@@ -131,7 +136,7 @@ def day_markets(store):
     """The markets the day strategies on paper trade (for loading tonight's 5-minute bars)."""
     from .research.intraday import markets
 
-    return markets([s["recipe"] for s in strategies(store) if s.get("kind") == "day" and s["status"] in ("paper", "awaiting")])
+    return markets([s["recipe"] for s in strategies(store) if s.get("kind") == "day" and s["status"] in ("paper", "awaiting", "shadow")])
 
 
 def update(store, settings, close, today=None, days=None):
@@ -143,7 +148,7 @@ def update(store, settings, close, today=None, days=None):
     today = today or now().date()
     items, changed = strategies(store), []
     for s in items:
-        if s["status"] not in ("paper", "awaiting") or (days if s.get("kind") == "day" else close) is None:
+        if s["status"] not in ("paper", "awaiting", "shadow") or (days if s.get("kind") == "day" else close) is None:
             continue
         try:
             stats = evaluate(s, close, days)
@@ -164,7 +169,25 @@ def update(store, settings, close, today=None, days=None):
                       f"that deep happens less than 1% of the time ({-rare:.1%}).")
         else:
             reason = None
-        if reason:
+        shadow = s["status"] == "shadow"
+        if reason and shadow:  # a shadow that decays is evidence the rule was right; no message
+            s.update(status="shadow_retired", decided=now().isoformat(), reason=reason,
+                     verdict={"made_money": stats["growth"] > 0, "beat_spy": stats["growth"] > stats["spy_growth"]})
+            changed.append((s, "shadow_retired"))
+        elif shadow:
+            if s["months"] >= months and stats["trades"] >= min_trades:
+                v = {"made_money": stats["growth"] > 0, "beat_spy": stats["growth"] > stats["spy_growth"]}
+                s.update(status="shadow_done", decided=now().isoformat(), verdict=v,
+                         reason=f"Shadow finished: {stats['growth']:+.1%} on paper vs SPY {stats['spy_growth']:+.1%}.")
+                changed.append((s, "shadow_done"))
+                if v["beat_spy"]:
+                    notify(f"A rejected strategy beat SPY: {s['name']}",
+                           "A strategy the research rules turned down did well on paper. Tap to see it.",
+                           detail=f"{s['name']} failed the {s.get('failed_at')} rule, ran {s['months']} months on paper "
+                                  f"as a shadow and made {stats['growth']:+.1%} vs SPY {stats['spy_growth']:+.1%}. "
+                                  "One result proves little; if this keeps happening, that rule is too strict.",
+                           store=store)
+        elif reason:
             s.update(status="retired", decided=now().isoformat(), reason=reason)
             changed.append((s, "retired"))
             notify(f"Paper strategy retired: {s['name']}", "A paper strategy was retired. Tap to see why.",
@@ -223,4 +246,4 @@ def pipeline(store):
     return {"tested": len(trials), "near_misses": len(near_misses(trials, 10_000)),
             "passed_research": sum(1 for t in trials if t.get("status") == "promoted"),
             "on_paper": count("paper"), "awaiting": count("awaiting"), "graduated": count("graduated"),
-            "retired": count("retired") + count("declined")}
+            "retired": count("retired") + count("declined"), "shadows": count("shadow")}

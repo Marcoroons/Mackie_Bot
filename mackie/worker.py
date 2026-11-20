@@ -85,6 +85,12 @@ def nightly(settings, store):
             paper_winners(store, settings.with_overrides(store), tune(store, close))
         except Exception:
             print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
+        try:  # well-known strategies through the same rules, to see if the bar is too high or too low
+            from .research.checks import calibrate
+
+            calibrate(store, close)
+        except Exception:
+            print(f"rule calibration failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:
         try:
             from .research.factory import submit
