@@ -123,7 +123,7 @@ Rough Claude cost of this setup: about $85 a month at 300 strategies a night. Th
 
 ## Things to know
 
-- **GitHub Actions:** only the tests and the nightly research fallback run there; trading runs on Railway.
+- **Schedule:** the Railway worker runs everything (Claude's desk checks, the paper desk, nightly research). Only the tests run on GitHub Actions; the Strategy research workflow is a manual backup and no longer uses Actions minutes on a schedule.
 - **Day-trading rule:** with real money, US accounts under $25,000 are limited to 3 day trades in 5 business days. Paper accounts aren't.
 - **Run locally:** `pip install -r requirements-dev.txt`, copy `.env.example` to `.env`, then `python -m mackie worker` for the worker or `uvicorn mackie.web.api:app` for the API and worker together. `python -m pytest` runs the tests without any keys.
 
