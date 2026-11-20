@@ -345,6 +345,12 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
 
         return research_list(store, kind, status, q, sort, offset, min(max(limit, 1), 200))
 
+    @app.get("/api/research/checks", dependencies=guard)
+    def research_checks():
+        from .views import rule_checks
+
+        return rule_checks(store)
+
     @app.get("/api/research/{trial_id}", dependencies=guard)
     def research_trial(trial_id: int):
         from .views import research_detail

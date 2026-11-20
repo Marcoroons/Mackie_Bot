@@ -156,3 +156,9 @@ def test_desk_chat_and_playbook(setup):
     assert client.post("/api/playbook/1", json={"status": "gone"}).status_code == 422
     assert client.post("/api/desk/reset").json()["ok"] and client.get("/api/desk").json()["messages"] == []
     assert "telegram" in client.get("/api/settings").json()["connections"]
+
+
+def test_research_rule_checks(setup):
+    client, store, _ = setup
+    r = client.get("/api/research/checks").json()
+    assert r["funnel"]["all"]["swing"]["total"] == 0 and r["calibration"] is None and r["shadows"]["running"] == 0

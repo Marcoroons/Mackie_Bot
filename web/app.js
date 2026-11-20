@@ -793,7 +793,33 @@ const R_STATUS = [["all", "All"], ["promoted", "Passed every test"], ["near", "N
 const R_PILL = {promoted: ["g", "Passed"], failed_holdout: ["r", "Failed locked test"], not_better: ["a", "Not better"], tested: ["m", "Failed"]};
 const sh = v => v == null ? "-" : num(v);
 const rankText = r => r.rank ? `#${r.rank.place.toLocaleString()} of ${r.rank.of.toLocaleString()} ${r.kind === "day" ? "day trades" : "swing"}` : "";
+async function renderChecks() {
+  const r = await api("/research/checks");
+  const kinds = state.rkind === "all" ? ["swing", "day"] : [state.rkind];
+  const funnel = (w, k) => {
+    const f = r.funnel[w][k];
+    if (!f.total) return `<div class="hint">No ${k === "day" ? "day trades" : "swing strategies"} tested ${w === "recent" ? `in the last ${r.funnel.days} days` : "yet"}.</div>`;
+    const worst = f.rules.filter(x => x.reached).reduce((a, b) => (b.failed > a.failed ? b : a), f.rules[0]);
+    return `<div class="desc"><b>${k === "day" ? "Day trades" : "Swing"}, ${w === "recent" ? `last ${r.funnel.days} days` : "all time"}:</b> ${f.total.toLocaleString()} tested, ${f.passed.toLocaleString()} passed every rule.
+      ${f.rules.filter(x => x.reached).map(x => `${esc(x.label)} ${x.failed.toLocaleString()} of ${x.reached.toLocaleString()} failed (${pctPlain(x.pass_rate)} pass)`).join(" · ")}.
+      ${worst.failed ? ` Most are lost at: ${esc(worst.label.toLowerCase())}.` : ""}</div>`;
+  };
+  const cal = r.calibration;
+  const s = r.shadows;
+  $("#rchecks").innerHTML = `<h3>Checks on the rules</h3>
+    <div class="hint">Are the tests throwing away strategies that would have made money? Three ways to tell.</div>
+    <div class="desc" style="margin-top:6px"><b>1. Where strategies drop out</b></div>
+    ${kinds.map(k => funnel("recent", k) + funnel("all", k)).join("")}
+    <div class="desc" style="margin-top:6px"><b>2. Known strategies through the same rules</b>${cal ? ` <span class="hint">${new Date(cal.ts).toLocaleDateString([], {month: "short", day: "numeric"})}</span>` : ""}</div>
+    ${cal ? cal.results.map(x => `<div class="desc">${esc(x.name)}: Sharpe ${sh(x.sharpe)} vs SPY ${sh(x.spy_sharpe)}, ${esc(x.result)}.</div>`).join("")
+      + `<div class="hint">${cal.passed === cal.results.length ? "All of them pass: the bar may be too low." : cal.passed === 0 ? "None of them pass: the bar may be too high." : `${cal.passed} of ${cal.results.length} pass.`}</div>`
+      : `<div class="hint">Runs after tonight's research.</div>`}
+    <div class="desc" style="margin-top:6px"><b>3. Shadow paper desk</b></div>
+    <div class="desc">Strategies that failed only Monte Carlo or the sell-off test keep running on paper, never graduating: ${s.running} running, ${s.finished} finished${s.finished ? `, ${s.beat_spy} of them beat SPY` : ""}${s.retired ? `, ${s.retired} stopped early` : ""}.</div>
+    ${s.finished ? `<div class="hint">${s.beat_spy / s.finished >= 0.5 ? "Most shadows beat SPY: those two rules may be too strict." : "Most shadows didn't beat SPY: those two rules look right so far."}</div>` : `<div class="hint">A verdict needs the same months on paper as a real strategy.</div>`}`;
+}
 async function renderResearch() {
+  renderChecks().catch(showError("#rchecks"));
   const q = new URLSearchParams({kind: state.rkind, status: state.rstatus, sort: state.rsort, limit: state.rshown});
   const r = await api(`/research?${q}`);
   const c = r.counts;

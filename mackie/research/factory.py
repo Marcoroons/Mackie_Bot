@@ -231,6 +231,9 @@ def paper_winners(store, settings, new):
                       f"(validation, deflated Sharpe, robustness and the locked holdout) and is now on the paper desk, "
                       f"running exactly as coded. It needs {months} months there before you decide on it.{better}",
                store=store)
+    from .checks import shadows
+
+    shadows(store, new)  # failed only Monte Carlo or downturns: run on paper as a shadow, to check those rules
     return promoted
 
 
