@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 import anthropic
 import numpy as np
 
+from ..limits import TOOL as LIMIT_TOOL
+from ..limits import propose as propose_limit
 from ..notify import notify
 from ..risk import AgentGuard
 from ..store import now
@@ -45,6 +47,8 @@ What you can do:
 The safety net (enforced by code, you can't change it): a cap per position, a cap on loss per trade at the stop,
 a cap on total invested, a daily trade limit, a daily loss stop and a drawdown stop that halt new trades, no stocks
 under $5, shorts only if easy to borrow. Closing a position is always allowed. Your <context> shows the live numbers.
+If a safety limit keeps getting in the way of good trades, or looks too loose for the risk you see, you may call
+propose_limit_change once with the evidence. marco decides; until then the limit stands and you work within it.
 
 Data: latest prices are real time (IEX); daily history ends about 16 minutes ago; news is Benzinga via Alpaca. Each
 check costs real money in API calls, so look up what you need for a decision, not everything.
@@ -108,6 +112,7 @@ TOOLS = [
     {"name": "write_journal", "description": "Save today's plan, a note, or a lesson for future days.",
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["plan", "note", "lesson"]},
                       "text": {"type": "string"}}, "required": ["kind", "text"]}},
+    LIMIT_TOOL,
 ]
 TRADING_TOOLS = {"place_trade", "close_position"}
 
@@ -383,6 +388,9 @@ class ClaudeTrader:
                 self.store.insert("agent_journal", {"ts": now(), "kind": a["kind"], "text": a["text"][:4000],
                                                     "desk": self.DESK})
                 return {"saved": True}, False
+            if name == "propose_limit_change":
+                out = propose_limit(self.store, self.s, a["limit"], a["value"], a["reason"], by=f"{self.DESK} desk")
+                return out, not out["ok"]
             return {"error": f"unknown tool {name}"}, True
         except Exception as e:
             return {"error": f"{type(e).__name__}: {e}"[:500]}, True

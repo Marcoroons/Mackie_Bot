@@ -86,27 +86,39 @@ def submit(store, settings, client=None):
                "every setting{}.\n\n")
     n_day = round(n * DAY_SHARE) if n > 1 else 0
     n_swing = n - n_day
-    # Near-misses first: each improve request carries up to `per` of them, one improved version asked for each
-    misses = optimise.near_misses(trials, int(n_swing * IMPROVE_SHARE) * per, kind="swing") if n_swing > 1 else []
+    upgrade = ("These strategies passed every test. Look for an opportunity to make each one better (one or two "
+               "changes, with a reason), and set `parent` to its exact name. The original keeps running: your version "
+               "must pass every test again AND beat the original's validation Sharpe by "
+               f"{optimise.UPGRADE - 1:.0%} to run on paper beside it. `why_look_again` says what prompted the look.\n\n")
+    # Winners due a look first (one request per kind), then near-misses: up to `per` strategies per improve request
+    wins = optimise.opportunities(store, trials, per, kind="swing") if n_swing > 2 else []
+    misses = optimise.near_misses(trials, max(int(n_swing * IMPROVE_SHARE) - bool(wins), 0) * per, kind="swing") if n_swing > 1 else []
     groups = [misses[i:i + per] for i in range(0, len(misses), per)]
-    requests = [request(f"improve-{g}", improve.format("; the code already tunes those")
-                        + json.dumps([optimise.for_claude(t) for t in group], indent=1))
-                for g, group in enumerate(groups)]
+    requests = [request("improve-w-0", upgrade + json.dumps([optimise.for_claude(t, why) for t, why in wins], indent=1))] if wins else []
+    requests += [request(f"improve-{g}", improve.format("; the code already tunes those")
+                         + json.dumps([optimise.for_claude(t) for t in group], indent=1))
+                 for g, group in enumerate(groups)]
     day = now().toordinal()
     requests += [request(f"focus-{i}", f"Propose {per} new strategies to test next. Focus this batch on: "
                                        f"{FOCUS[(day + i) % len(FOCUS)]}. Don't repeat a recipe already tried.")
                  for i in range(n_swing - len(requests))]
-    day_misses = optimise.near_misses(day_trials, int(n_day * IMPROVE_SHARE) * per, kind="day") if n_day > 1 else []
+    day_wins = optimise.opportunities(store, day_trials, per, kind="day") if n_day > 2 else []
+    day_misses = optimise.near_misses(day_trials, max(int(n_day * IMPROVE_SHARE) - bool(day_wins), 0) * per,
+                                      kind="day") if n_day > 1 else []
     day_groups = [day_misses[i:i + per] for i in range(0, len(day_misses), per)]
-    day_requests = [request(f"day-improve-{g}", improve.format("")
-                            + json.dumps([intraday.for_claude(t) for t in group], indent=1), "day")
-                    for g, group in enumerate(day_groups)]
+    day_requests = [request("day-improve-w-0", upgrade + json.dumps([intraday.for_claude(t, why) for t, why in day_wins],
+                                                                    indent=1), "day")] if day_wins else []
+    day_requests += [request(f"day-improve-{g}", improve.format("")
+                             + json.dumps([intraday.for_claude(t) for t in group], indent=1), "day")
+                     for g, group in enumerate(day_groups)]
     day_requests += [request(f"day-focus-{i}", f"Propose {per} new day-trade strategies to test next. Focus this batch "
                                                f"on: {intraday.FOCUS[(day + i) % len(intraday.FOCUS)]}. Don't repeat a "
                                                "recipe already tried.", "day")
                      for i in range(n_day - len(day_requests))]
     requests += day_requests
-    misses += day_misses
+    looked = [t for t, _ in wins + day_wins]
+    optimise.mark_looked(store, looked)
+    misses += day_misses + looked
     batch = client.messages.batches.create(requests=requests)
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
@@ -184,11 +196,7 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
         new_day = score(store, days, recipes["day"], {**info, "notes": (DAY_NOTE + "\n\n".join(notes["day"]))[:6000],
                                                       "cost": round(cost["day"], 4)}, kind="day")
     everything = new + new_day
-    promoted = [x for x in everything if x["status"] == "promoted"]
-    from ..paper import add as to_paper
-
-    for x in promoted:  # straight to the paper desk, run exactly as coded (not traded by Claude)
-        to_paper(store, x, kind=kind_of(x))
+    promoted = paper_winners(store, settings, everything)
     total = cost["swing"] + cost["day"]
     day = t.date().isoformat()
     today = state.get("today") if (state.get("today") or {}).get("date") == day else {"date": day, "tested": 0,
@@ -201,14 +209,29 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
                                                      "day_tested": len(new_day), "day_error": day_error,
                                                      "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"),
                                                      "cost": round(total, 4)}})
-    for x in promoted:
+    return everything
+
+
+def paper_winners(store, settings, new):
+    """Puts the new trials that passed every rule on the paper desk and tells marco. Returns them."""
+    from ..paper import add as to_paper
+
+    promoted = [x for x in new if x["status"] == "promoted"]
+    by_id = {t.get("id"): t for t in store.rows("research_trials")} if any(x.get("parent_id") for x in promoted) else {}
+    for x in promoted:  # straight to the paper desk, run exactly as coded (not traded by Claude)
         kind = kind_of(x)
+        to_paper(store, x, kind=kind)
         months = settings.graduate_months_day if kind == "day" else settings.graduate_months_swing
+        parent = by_id.get(x.get("parent_id"))
+        better = (f" It's an improved version of {parent['name']} (validation Sharpe "
+                  f"{x['validation']['sharpe']:.2f} vs {parent['validation']['sharpe']:.2f}); the original keeps running "
+                  "beside it so you can compare." if parent and parent.get("status") == "promoted" else "")
         notify("New strategy passed every test", "A strategy passed the research tests. Tap to see it.",
                detail=f"{x['name']} ({'day trade' if kind == 'day' else 'swing'}) passed every research test "
                       f"(validation, deflated Sharpe, robustness and the locked holdout) and is now on the paper desk, "
-                      f"running exactly as coded. It needs {months} months there before you decide on it.", store=store)
-    return everything
+                      f"running exactly as coded. It needs {months} months there before you decide on it.{better}",
+               store=store)
+    return promoted
 
 
 def describe(recipe):

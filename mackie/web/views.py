@@ -230,6 +230,7 @@ def claude_page(store, s, broker=None, crypto=None):
         "crypto": _crypto_desk(store, s, crypto),
         "research": _factory(store, s),
         "paper": _paper_desk(store, s),
+        "limit_proposals": _limit_proposals(store),
         "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
@@ -264,6 +265,23 @@ def _crypto_desk(store, s, crypto):
     return out
 
 
+def _thin(points, keep=120):
+    """Every nth point of a chart series, always keeping the last one."""
+    if len(points) <= keep:
+        return points
+    step = -(-len(points) // keep)
+    out = points[::step]
+    return out if out[-1] == points[-1] else out + [points[-1]]
+
+
+def _limit_proposals(store):
+    from ..limits import proposals, show
+
+    items = sorted(proposals(store), key=lambda p: p["ts"], reverse=True)
+    recent = [p for p in items if p["status"] == "pending"] + [p for p in items if p["status"] != "pending"][:5]
+    return [{**p, "current_text": show(p["key"], p["current"]), "value_text": show(p["key"], p["value"])} for p in recent]
+
+
 def _paper_desk(store, s):
     from ..paper import needs, pipeline, strategies
 
@@ -277,7 +295,9 @@ def _paper_desk(store, s):
                       "started": x["started"], "months": x.get("months", 0), "months_needed": months,
                       "trades": st.get("trades", 0), "trades_needed": trades, "growth": st.get("growth"),
                       "band": st.get("band"), "in_range": st.get("in_range"), "worst_drop": st.get("worst_drop"),
-                      "holdings": st.get("holdings", {}), "reason": x.get("reason"), "error": x.get("error")})
+                      "holdings": st.get("holdings", {}), "reason": x.get("reason"), "error": x.get("error"),
+                      "trial_id": x.get("trial_id"), "sharpe": st.get("sharpe"), "spy_growth": st.get("spy_growth"),
+                      "equity": _thin(st.get("equity") or []), "spy_equity": _thin(st.get("spy_equity") or [])})
     order = {"awaiting": 0, "paper": 1, "graduated": 2, "retired": 3, "declined": 3}
     return {"strategies": sorted(items, key=lambda i: (order.get(i["status"], 9), i["started"])),
             "pipeline": pipeline(store)}
@@ -362,3 +382,101 @@ def _card(name, args, out, names, failed):
     if name == "record_lesson":
         return {"kind": "lesson", "title": "Lesson noted", "detail": args.get("lesson")}
     return None
+
+
+# Research: every strategy tested, for browsing (the website's Research page)
+
+def _kind(t):
+    from ..research.intraday import is_day
+
+    return "day" if is_day(t) else "swing"
+
+
+def _research_row(t, rank=None, paper=None):
+    from ..research.loop import why_failed
+    from ..research.optimise import REASONS
+
+    tr, v = t.get("train") or {}, t.get("validation") or {}
+    failed = why_failed(t)
+    return {"id": t.get("id"), "name": t.get("name"), "kind": _kind(t), "origin": t.get("origin") or "claude",
+            "parent_id": t.get("parent_id"), "status": t.get("status"), "failed_at": failed,
+            "why": "passed every test" if t.get("status") == "promoted" else REASONS.get(failed, ""),
+            "ts": t.get("ts"), "train_sharpe": tr.get("sharpe"), "sharpe": v.get("sharpe"),
+            "spy_sharpe": v.get("spy_sharpe"), "dsr": t.get("dsr"), "trades": v.get("trades"),
+            "rank": rank, "paper": paper}
+
+
+def _ranks(trials):
+    """Each trial's place among its own kind by validation Sharpe: share of others it beats (0 to 1)."""
+    out = {}
+    for kind in ("swing", "day"):
+        mine = sorted((t for t in trials if _kind(t) == kind and (t.get("validation") or {}).get("sharpe") is not None),
+                      key=lambda t: t["validation"]["sharpe"])
+        for i, t in enumerate(mine):
+            out[t.get("id")] = {"beats": round(i / max(len(mine) - 1, 1), 3), "place": len(mine) - i, "of": len(mine)}
+    return out
+
+
+def _on_paper(store):
+    from ..paper import strategies
+
+    return {x.get("trial_id"): {"id": x["id"], "status": x["status"]} for x in strategies(store) if x.get("trial_id")}
+
+
+def research_list(store, kind="all", status="all", q="", sort="validation", offset=0, limit=50):
+    """Every strategy tested, filtered and sorted, with counts for the filter chips."""
+    from ..research.optimise import near_misses
+
+    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
+    ranks, paper = _ranks(trials), _on_paper(store)
+    near = {t["id"] for t in near_misses(trials, 10_000)}
+
+    def keep(t):
+        if kind in ("swing", "day") and _kind(t) != kind:
+            return False
+        if status == "promoted" and t.get("status") != "promoted":
+            return False
+        if status == "near" and t.get("id") not in near:
+            return False
+        if status == "failed" and (t.get("status") == "promoted" or t.get("id") in near):
+            return False
+        if status == "improved" and not t.get("parent_id"):
+            return False
+        return not q or q.lower() in str(t.get("name") or "").lower()
+
+    picked = [t for t in trials if keep(t)]
+    keys = {"validation": lambda t: (t.get("validation") or {}).get("sharpe") or -99,
+            "edge": lambda t: ((t.get("validation") or {}).get("sharpe") or -99) - ((t.get("validation") or {}).get("spy_sharpe") or 0),
+            "newest": lambda t: t.get("id") or 0}
+    picked.sort(key=keys.get(sort, keys["validation"]), reverse=True)
+    counts = {"all": len(trials), "swing": sum(_kind(t) == "swing" for t in trials),
+              "day": sum(_kind(t) == "day" for t in trials),
+              "promoted": sum(t.get("status") == "promoted" for t in trials), "near": len(near),
+              "improved": sum(1 for t in trials if t.get("parent_id"))}
+    return {"total": len(picked), "counts": counts,
+            "items": [{**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "near": t.get("id") in near}
+                      for t in picked[offset:offset + limit]]}
+
+
+def research_detail(store, trial_id):
+    """One strategy: what it does, every score, how it ranks, where it came from and what came of it."""
+    from ..research import factory, intraday
+
+    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
+    t = next((x for x in trials if x.get("id") == trial_id), None)
+    if t is None:
+        return None
+    ranks, paper = _ranks(trials), _on_paper(store)
+    by_id = {x.get("id"): x for x in trials}
+    try:
+        rules = intraday.describe(t["recipe"]) if _kind(t) == "day" else factory.describe(t["recipe"])
+    except Exception:
+        rules = None
+    years = ({"train": "2016-2021", "validation": "2022-2023", "holdout": "2024 on"} if _kind(t) == "day"
+             else {"train": "1995-2012", "validation": "2013-2019", "holdout": "2020 on"})
+    return {**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "hypothesis": t.get("hypothesis"),
+            "rules": rules, "recipe": t.get("recipe"), "years": years,
+            "scores": {k: t.get(k) for k in ("train", "validation", "holdout") if t.get(k)},
+            "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
+            "children": [_research_row(x, ranks.get(x.get("id")), paper.get(x.get("id")))
+                         for x in trials if x.get("parent_id") == trial_id]}

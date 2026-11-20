@@ -221,8 +221,8 @@ def leaderboard_text(trials, notes, top=20, recent=10):
                        "best_by_validation": [row(t) for t in best], "latest_others": [row(t) for t in latest]}, indent=1)
 
 
-def for_claude(t):
-    """A day-trade near-miss as Claude sees it in an "improve these" request (never the holdout)."""
+def for_claude(t, why=None):
+    """A day-trade near-miss (or, with `why`, a winner) as Claude sees it in an "improve these" request."""
     from .optimise import REASONS
     from .loop import why_failed
 
@@ -233,7 +233,7 @@ def for_claude(t):
                       if k in tr},
             "validation_sharpe": round(v.get("sharpe", 0), 2), "validation_spy_sharpe": round(v.get("spy_sharpe", 0), 2),
             "validation_trades": v.get("trades"), "deflated_sharpe": round(t.get("dsr") or 0, 2),
-            "why_it_failed": REASONS[why_failed(t)]}
+            **({"passed_every_test": True, "why_look_again": why} if why else {"why_it_failed": REASONS[why_failed(t)]})}
 
 
 def describe(recipe):

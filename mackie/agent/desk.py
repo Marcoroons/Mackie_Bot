@@ -10,6 +10,7 @@ import json
 
 import anthropic
 
+from ..limits import TOOL as LIMIT_TOOL
 from ..store import now
 from .trader import ClaudeTrader, cost_of, spent_today
 
@@ -33,7 +34,8 @@ Your job here:
 
 There are two desks: stocks (US stocks and ETFs, market hours) and crypto (its own account, around the clock,
 long only). Save each strategy to the desk that will run it. You don't place trades from this chat. The code's safety net (position cap, loss per trade, total invested, daily
-trade limit, daily loss and drawdown stops) applies to every trade and you can't change it.
+trade limit, daily loss and drawdown stops) applies to every trade and you can't change it. If marco asks for a
+limit change, or you think one is wrong, use propose_limit_change: he gets Approve / Decline buttons.
 
 Write like a person in a chat: short, plain English, no headings. A few sentences unless he asks for detail."""
 
@@ -65,6 +67,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
     {"name": "run_check_now", "description": "Run a full trading check now (looks at the market and may trade).",
      "input_schema": {"type": "object", "properties": {}}},
+    LIMIT_TOOL,
 ]
 
 
@@ -155,6 +158,11 @@ class Desk:
             if name == "set_instructions":
                 self.store.set_state("claude_instructions", {"text": a["text"][:2000], "updated": now().isoformat()})
                 return {"saved": True}, False
+            if name == "propose_limit_change":
+                from ..limits import propose
+
+                out = propose(self.store, self.s, a["limit"], a["value"], a["reason"], by="desk chat")
+                return out, not out["ok"]
             if name == "run_check_now":
                 if not self.broker.clock()["is_open"]:
                     return {"error": "the market is closed, so a check can't trade now"}, True

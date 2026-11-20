@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+from ..limits import TOOL as LIMIT_TOOL
+
 from ..notify import notify
 from ..risk import AgentGuard
 from ..store import now
@@ -35,7 +37,8 @@ What you can do:
 
 The safety net (enforced by code, you can't change it): a cap per position, a cap on loss per trade at the stop,
 a cap on total invested, a daily trade limit, a daily loss stop and a drawdown stop that halt new trades. Selling is
-always allowed. Your <context> shows the live numbers.
+always allowed. Your <context> shows the live numbers. If a limit keeps getting in the way of good trades, or looks
+too loose, you may call propose_limit_change once with the evidence; marco decides and the limit stands until then.
 
 Costs: each buy and sell costs about 0.25% in fees and spread, so a round trip is about 0.5%. Trade only when the
 expected move is well above that. Each check also costs real money in API calls.
@@ -86,6 +89,7 @@ TOOLS = [
     {"name": "write_journal", "description": "Save today's plan, a note, or a lesson for future days.",
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["plan", "note", "lesson"]},
                       "text": {"type": "string"}}, "required": ["kind", "text"]}},
+    LIMIT_TOOL,
 ]
 
 

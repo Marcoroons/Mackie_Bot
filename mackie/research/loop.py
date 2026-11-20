@@ -94,6 +94,7 @@ def score(store, close, recipes, round_info, kind="swing"):
                     "parent_id": extra[0] if extra else None, "origin": extra[1] if len(extra) > 1 else "claude"})
 
     # Deflate every validation Sharpe by the total number of trials and how spread out their Sharpes are
+    by_id = {t.get("id"): t for t in trials}
     everything = trials + new
     sharpes = [t["validation"]["sharpe"] for t in everything if t.get("validation")]
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
@@ -105,7 +106,12 @@ def score(store, close, recipes, round_info, kind="swing"):
             beat = (h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
                     and h.get("enough_trades", True))
             t["status"] = "promoted" if beat else "failed_holdout"
-        t["failed_at"] = why_failed(t)
+            from .optimise import is_upgrade  # optimise imports this module, so not at the top
+
+            parent = by_id.get(t.get("parent_id"))
+            if beat and parent and parent.get("status") == "promoted" and not is_upgrade(t, parent):
+                t["status"], t["failed_at"] = "not_better", "upgrade"  # passed, but not 10% better than its winner
+        t["failed_at"] = t.get("failed_at") or why_failed(t)
         row = store.insert("research_trials", t)
         if row and row.get("id"):
             t["id"] = row["id"]

@@ -329,6 +329,31 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
             raise HTTPException(409, f"Nothing changed: {out['why']}.")
         return out
 
+    @app.post("/api/limits/{proposal_id}", dependencies=guard)
+    def decide_limit(proposal_id: int, body: Decision):
+        from ..limits import decide as limit_decide
+
+        out = limit_decide(store, proposal_id, body.approve, "marco on the website")
+        if not out["ok"]:
+            raise HTTPException(409, f"Nothing changed: {out['why']}.")
+        return out
+
+    @app.get("/api/research", dependencies=guard)
+    def research_trials(kind: str = "all", status: str = "all", q: str = "", sort: str = "validation",
+                        offset: int = 0, limit: int = 50):
+        from .views import research_list
+
+        return research_list(store, kind, status, q, sort, offset, min(max(limit, 1), 200))
+
+    @app.get("/api/research/{trial_id}", dependencies=guard)
+    def research_trial(trial_id: int):
+        from .views import research_detail
+
+        out = research_detail(store, trial_id)
+        if out is None:
+            raise HTTPException(404, "No such strategy.")
+        return out
+
     @app.post("/api/claude/proposals/{proposal_id}", dependencies=guard)
     def decide(proposal_id: int, body: Decision):
         if broker is None:
