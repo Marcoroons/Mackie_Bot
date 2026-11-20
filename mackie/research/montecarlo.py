@@ -105,7 +105,9 @@ def check(t, data, lab):
     else:
         net, _ = engine.returns(t["recipe"], data)
         trades = None
-        bench = data["SPY"].pct_change(fill_method=None)
+        cash = data[engine.CASH].pct_change(fill_method=None).reindex(net.index).fillna(0.0)
+        net = net - cash  # both measured above cash, like the Sharpe in engine.stats
+        bench = data["SPY"].pct_change(fill_method=None).fillna(0.0).reindex(net.index).fillna(0.0) - cash
     lo, hi = (pd.Timestamp(x) for x in lab.VALIDATION)
     v = net[(net.index >= lo) & (net.index <= hi)]
     out = {"edge_chance": edge_chance(v, bench.reindex(v.index).fillna(0.0)), "need": MIN_EDGE_CHANCE}

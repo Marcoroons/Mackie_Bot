@@ -78,6 +78,12 @@ def nightly(settings, store):
     except Exception:
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
     if close is not None:
+        try:  # once: re-score every swing trial with Sharpe measured above cash (mackie/research/recheck.py)
+            from .research.recheck import run as recheck
+
+            recheck(store, close)
+        except Exception:
+            print(f"sharpe recheck failed\n{traceback.format_exc(limit=3)}")
         try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
             from .research.factory import paper_winners
             from .research.optimise import tune

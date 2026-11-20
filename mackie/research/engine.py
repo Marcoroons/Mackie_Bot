@@ -145,24 +145,31 @@ def returns(recipe, close, cost=0.0005):
 
 # Scoring
 
-def stats(r, bench=None):
+def stats(r, bench=None, cash=None):
+    """Scores for daily returns r. Sharpe is measured on the return above cash (short-term Treasuries) when `cash`
+    is given, so a strategy that mostly sits in cash doesn't look skilful just because cash pays interest."""
     r = r.dropna()
     if len(r) < 60:
         return None
+    c = cash.reindex(r.index).fillna(0.0) if cash is not None else pd.Series(0.0, index=r.index)
     equity = (1 + r).cumprod()
     years = len(r) / 252
     vol = r.std() * np.sqrt(252)
+    x = r - c
     out = {"growth": float(equity.iloc[-1] ** (1 / years) - 1), "vol": float(vol),
-           "sharpe": float(r.mean() / r.std() * np.sqrt(252)) if r.std() > 0 else 0.0,
+           "sharpe": float(x.mean() / x.std() * np.sqrt(252)) if x.std() > 0 else 0.0,
            "worst_drop": float((equity / equity.cummax() - 1).min()), "days": int(len(r)),
-           "skew": float(r.skew()), "kurtosis": float(r.kurt() + 3)}
+           "skew": float(x.skew()), "kurtosis": float(x.kurt() + 3)}
+    if cash is not None:
+        out["cash_growth"] = float((1 + c).prod() ** (1 / years) - 1)
     if bench is not None:
         b = bench.reindex(r.index).fillna(0.0)
         b_vol = b.std() * np.sqrt(252)
-        scaled = r * (b_vol / vol) if vol > 0 else r
+        scaled = c + x * (b_vol / vol) if vol > 0 else r
         out["growth_at_spy_risk"] = float((1 + scaled).prod() ** (1 / years) - 1)
         out["spy_growth"] = float((1 + b).prod() ** (1 / years) - 1)
-        out["spy_sharpe"] = float(b.mean() / b.std() * np.sqrt(252)) if b.std() > 0 else 0.0
+        bx = b - c
+        out["spy_sharpe"] = float(bx.mean() / bx.std() * np.sqrt(252)) if bx.std() > 0 else 0.0
         out["corr_spy"] = float(r.corr(b))
     return out
 
@@ -195,10 +202,11 @@ def evaluate(recipe, close, cost=0.0005, include_holdout=False):
         return {"train": None, "validation": None}
     net = net.loc[first[0]:]
     spy = close["SPY"].pct_change(fill_method=None).fillna(0.0)
-    out = {"train": stats(window(net, TRAIN), spy), "validation": stats(window(net, VALIDATION), spy),
+    cash = close[CASH].pct_change(fill_method=None).fillna(0.0)
+    out = {"train": stats(window(net, TRAIN), spy, cash), "validation": stats(window(net, VALIDATION), spy, cash),
            "turnover": float(held.diff().abs().sum(axis=1).mean() * 252), "gross": float(held.abs().sum(axis=1).mean())}
     if include_holdout:
-        out["holdout"] = stats(window(net, HOLDOUT), spy)
+        out["holdout"] = stats(window(net, HOLDOUT), spy, cash)
     return out
 
 
