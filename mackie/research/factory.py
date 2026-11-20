@@ -9,7 +9,7 @@ then the locked holdout once. Promoted strategies go straight onto the paper des
 coded, and marco hears about it on Telegram.
 
 DAY_SHARE of the requests are day-trade requests (mackie/research/intraday.py): Claude designs intraday strategies
-from the day-trading lab's pieces, and the code backtests them on 5-minute bars since 2016 with the same four rules.
+from the day-trading lab's pieces, and the code backtests them on 5-minute bars since 2016 with the same rules.
 Day-trade winners join the paper desk as "day" strategies.
 
 marco's waiting ideas (mackie/research/ideas.py) go first: one swing request and one day-trade request ask Claude to

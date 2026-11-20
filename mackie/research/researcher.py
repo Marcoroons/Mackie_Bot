@@ -38,6 +38,11 @@ How to work:
   those runs, so an edge that comes from one lucky stretch fails.
 - It must also lose no more than SPY in each past sell-off it traded through (2000-02, 2008, 2011, 2015-16 and
   late 2018), so a strategy that is mostly leverage on the market fails. Trend filters, bonds or cash help here.
+- Code also checks, before the luck test: validation growth at least 4% a year above cash at the strategy's own
+  risk (a near-cash strategy fails); validation Sharpe at least half the training Sharpe; beating cash in more than
+  half of the years 1995-2019; and at most 6 tunable settings (each signal's params, one weight per extra signal,
+  regime_days, target_vol, leverage above 1x). After the nudge test it must still beat SPY at double trading costs,
+  so fast-trading strategies need a big edge. Simple strategies with few settings pass most often.
 - Write short notes on what you've learned, for your next round."""
 
 

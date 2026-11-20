@@ -4,8 +4,8 @@ Three ways to find out, all in code (no Claude spend):
 
 1. Pass-rate funnel (`funnel`). How many strategies reached and passed each rule, over the last 7 days and in
    total, split by swing and day. If almost nothing passes, the rule that rejects the most is the one to look at.
-2. Shadow paper desk (`shadows`). A strategy that passed the first rules and failed only a later one (Monte Carlo
-   or downturns, SHADOW_RULES) still runs on the paper desk, marked "shadow", up to SHADOW_MAX at a time. It can
+2. Shadow paper desk (`shadows`). A strategy that passed the earlier rules and failed only one of the last two
+   before the locked test (Monte Carlo or downturns, SHADOW_RULES) still runs on the paper desk, marked "shadow", up to SHADOW_MAX at a time. It can
    never graduate. After the same months as a real one it gets a verdict: did it make money and beat SPY? Over a few
    months that tells you how often those rules rejected something good. Its holdout years stay untouched.
 3. Known-strategy check (`calibrate`). Well-known strategies people have traded for decades go through the same
@@ -18,10 +18,12 @@ import numpy as np
 
 from ..store import now
 
-RULES = ["validation", "dsr", "robust", "monte_carlo", "downturn", "holdout"]
-LABELS = {"validation": "Beat SPY in the test years", "dsr": "Not luck (deflated Sharpe)",
-          "robust": "Survive 20% nudges", "monte_carlo": "Monte Carlo reshuffles", "downturn": "Past sell-offs",
-          "holdout": "Locked test"}
+RULES = ["validation", "money", "walk_forward", "consistency", "params", "dsr", "robust", "costs", "monte_carlo",
+         "downturn", "holdout"]  # the order loop.gates checks them in
+LABELS = {"validation": "Beat SPY in the test years", "money": "Earn 4% a year above cash",
+          "walk_forward": "Hold up in the test years", "consistency": "Make money most years", "params": "Few settings",
+          "dsr": "Not luck (deflated Sharpe)", "robust": "Survive 20% nudges", "costs": "Survive double costs",
+          "monte_carlo": "Monte Carlo reshuffles", "downturn": "Past sell-offs", "holdout": "Locked test"}
 SHADOW_RULES = ("monte_carlo", "downturn")
 SHADOW_MAX = 30
 CALIBRATION = "rule_calibration"
@@ -104,9 +106,10 @@ def shadow_report(store):
 
 
 def calibrate(store, close):
-    """Runs the known strategies through every rule except the holdout. Saves and returns the results."""
-    from . import downturns, engine, montecarlo
-    from .loop import MIN_DSR, _dsr, _robust, kind_of
+    """Runs the known strategies through every rule except the holdout (loop.gates, the same code research uses).
+    Saves and returns the results."""
+    from . import engine
+    from .loop import _dsr, gates, kind_of
 
     trials = [t for t in store.rows("research_trials") if kind_of(t) == "swing"]
     sharpes = [t["validation"]["sharpe"] for t in trials if t.get("validation")]
@@ -117,19 +120,11 @@ def calibrate(store, close):
         recipe = {"name": name, "hypothesis": what, **recipe}
         scores = engine.evaluate(recipe, close)
         v = scores["validation"]
-        t = {"recipe": recipe, "validation": v}
+        t = {"recipe": recipe, "train": scores["train"], "validation": v, "dsr": _dsr(v, n, spread)}
+        failed = gates(t, close, engine, scores.get("years"))
         row = {"name": name, "what": what, "sharpe": v and round(v["sharpe"], 2),
-               "spy_sharpe": v and round(v["spy_sharpe"], 2), "failed_at": None}
-        if not v or v["sharpe"] <= v["spy_sharpe"]:
-            row["failed_at"] = "validation"
-        elif _dsr(v, n, spread) < MIN_DSR:
-            row["failed_at"] = "dsr"
-        elif not _robust(recipe, close, v["sharpe"]):
-            row["failed_at"] = "robust"
-        elif not montecarlo.check(t, close, engine)["passed"]:
-            row["failed_at"] = "monte_carlo"
-        elif not downturns.check(t, close, engine)["passed"]:
-            row["failed_at"] = "downturn"
+               "spy_sharpe": v and round(v["spy_sharpe"], 2),
+               "failed_at": "validation" if failed == "no_result" else failed}
         row["result"] = f"failed: {LABELS[row['failed_at']].lower()}" if row["failed_at"] else "passed every rule before the locked test"
         results.append(row)
     state = {"ts": now().isoformat(), "trials_counted": n, "results": results,

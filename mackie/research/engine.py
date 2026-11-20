@@ -22,6 +22,7 @@ TRAIN = ("1995-01-01", "2012-12-31")
 VALIDATION = ("2013-01-01", "2019-12-31")
 HOLDOUT = ("2020-01-01", None)
 
+COST = 0.0005      # per unit of turnover: the backtest's trading cost
 SHORT_FEE = 0.005  # yearly cost of borrowing shares to short (an estimate; hard-to-borrow stocks cost far more)
 MAX_LEVERAGE = 3.0
 
@@ -131,7 +132,7 @@ def weights(recipe, close):
     return w.reindex(columns=close.columns, fill_value=0.0)
 
 
-def returns(recipe, close, cost=0.0005):
+def returns(recipe, close, cost=COST):
     """Daily net returns after trading costs, financing on leverage and borrow fees on shorts."""
     w = weights(recipe, close)
     net, held = bt.backtest(w, close.ffill(), cost)
@@ -179,6 +180,36 @@ def window(series, span):
     return series.loc[start:end]
 
 
+def yearly(r, cash, span, min_days=60):
+    """Each calendar year's return inside `span` (training and validation, never the holdout), above cash when
+    `cash` is given: {"2003": 0.04, ...}. Years with under `min_days` trading days are left out."""
+    r = r.dropna()
+    lo, hi = pd.Timestamp(span[0]), pd.Timestamp(span[1])
+    r = r[(r.index >= lo) & (r.index <= hi)]
+    c = cash.reindex(r.index).fillna(0.0) if cash is not None else pd.Series(0.0, index=r.index)
+    out = {}
+    for year, g in r.groupby(r.index.year):
+        if len(g) >= min_days:
+            out[str(int(year))] = float((1 + g).prod() - (1 + c.loc[g.index]).prod())
+    return out
+
+
+def count_params(recipe):
+    """Settings that could be tuned: every setting of every signal (defaults count, they're still choices), one
+    blend weight per extra signal, regime_days when the market filter is on, target_vol when set and max_leverage
+    when above 1x. Yes/no and pick-one choices (sizing, rebalance, shorting, the markets) aren't counted."""
+    signals = recipe.get("signals") or []
+    n = sum(len(PARAMS.get(s.get("type"), {})) for s in signals) + max(len(signals) - 1, 0)
+    n += bool(recipe.get("regime_filter")) + bool(recipe.get("target_vol"))
+    return n + (float(recipe.get("max_leverage") or 1.0) > 1.0)
+
+
+def capacity(recipe, close):
+    """How many dollars the strategy could run before its trades get too big for its markets. The daily ETF history
+    here is closing prices only (mackie/history.py), with no volume, so it can't be worked out for swing strategies."""
+    return {"dollars": None, "note": "daily ETF history here is closing prices only, with no volume"}
+
+
 def deflated_sharpe(sharpe, days, skew, kurtosis, n_trials, sharpe_spread):
     """Chance the true Sharpe is above zero after allowing for how many strategies were tried
     (Bailey and Lopez de Prado). sharpe and sharpe_spread are yearly; returns 0 to 1."""
@@ -194,7 +225,7 @@ def deflated_sharpe(sharpe, days, skew, kurtosis, n_trials, sharpe_spread):
     return float(nd.cdf((sr - expected_max) * np.sqrt(max(days - 1, 1)) / denom))
 
 
-def evaluate(recipe, close, cost=0.0005, include_holdout=False):
+def evaluate(recipe, close, cost=COST, include_holdout=False):
     """Scores for each slice. The holdout is only computed when asked (once, at promotion)."""
     net, held = returns(recipe, close, cost)
     first = held.index[held.abs().sum(axis=1) > 0]
@@ -204,7 +235,8 @@ def evaluate(recipe, close, cost=0.0005, include_holdout=False):
     spy = close["SPY"].pct_change(fill_method=None).fillna(0.0)
     cash = close[CASH].pct_change(fill_method=None).fillna(0.0)
     out = {"train": stats(window(net, TRAIN), spy, cash), "validation": stats(window(net, VALIDATION), spy, cash),
-           "turnover": float(held.diff().abs().sum(axis=1).mean() * 252), "gross": float(held.abs().sum(axis=1).mean())}
+           "turnover": float(held.diff().abs().sum(axis=1).mean() * 252), "gross": float(held.abs().sum(axis=1).mean()),
+           "years": yearly(net, cash, (TRAIN[0], VALIDATION[1]))}
     if include_holdout:
         out["holdout"] = stats(window(net, HOLDOUT), spy, cash)
     return out
