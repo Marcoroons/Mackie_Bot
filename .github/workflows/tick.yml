@@ -1,3 +1,4 @@
+# Manual only since 2026-11-21: the Railway worker runs this, so a schedule here only used up Actions minutes.
 # Runs all three bots every 10 minutes while the US market is open (13:00-20:59 UTC covers 9:30-16:00 ET
 # in both summer and winter time; the bots check Alpaca's clock and do nothing when the market is closed).
 # GitHub may start scheduled runs a few minutes late. For true minute-by-minute trading, run
@@ -5,8 +6,6 @@
 name: Trading tick
 
 on:
-  schedule:
-    - cron: "*/10 13-20 * * 1-5"
   workflow_dispatch:
     inputs:
       only:

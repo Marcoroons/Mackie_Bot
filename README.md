@@ -149,10 +149,9 @@ The menu on the left has three groups: paper trading, day trading and research.
 
 ## Things to know
 
-- **Schedule:** GitHub runs the tick every 10 minutes and can start runs a few minutes late. For true minute-by-minute trading, run `python -m mackie loop --every 60` on an always-on machine.
-- **GitHub Actions minutes:** a private repo gets 2,000 free minutes a month, and this schedule uses roughly 1,000 to 2,000. Check Settings > Billing after the first week.
+- **Schedule:** the Railway worker runs everything (bots every minute while the market is open, Claude's desk checks, nightly research). The old GitHub Actions workflows (Trading tick, Strategy research) are manual-only backups now, so they no longer use Actions minutes.
 - **Day-trading rule:** with real money, US accounts under $25,000 are limited to 3 day trades in 5 business days. Paper accounts aren't.
-- **Run locally:** `pip install -r requirements-dev.txt`, copy `.env.example` to `.env`, then `python -m mackie tick` for the bots or `streamlit run dashboard/Overview.py` for the dashboard. `python -m pytest` runs the tests without any keys.
+- **Run locally:** `pip install -r requirements-dev.txt`, copy `.env.example` to `.env`, then `python -m mackie worker` for everything Railway runs. `python -m pytest` runs the tests without any keys.
 
 ## Layout
 
