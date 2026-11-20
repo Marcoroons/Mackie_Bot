@@ -12,7 +12,7 @@ import anthropic
 
 from ..limits import TOOL as LIMIT_TOOL
 from ..store import now
-from .trader import ClaudeTrader, cost_of, spent_today
+from .trader import ClaudeTrader, _market, cost_of, spent_today
 
 KEY = "desk"
 MAX_TOOL_CALLS = 12
@@ -124,6 +124,7 @@ class Desk:
             "time": now().isoformat()[:16], "account": acct,
             "trading_enabled": self.s.trading_enabled, "approval_mode": self.s.approval_mode,
             "playbook": playbook(self.store),
+            "market_stress": _market(self.store),
             "marcos_instructions": (self.store.get_state("claude_instructions") or {}).get("text") or "none",
             "your_last_check": last and {"ts": str(last.get("ts"))[:16], "summary": (last.get("summary") or "")[:800]},
             "spent_on_claude_today": f"${spent_today(self.store):.2f} of ${self.s.agent_daily_spend:.2f}",

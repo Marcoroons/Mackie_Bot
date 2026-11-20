@@ -18,7 +18,7 @@ from ..limits import TOOL as LIMIT_TOOL
 from ..notify import notify
 from ..risk import AgentGuard
 from ..store import now
-from .trader import ClaudeTrader, active_playbook, et_day_start, spent_today
+from .trader import ClaudeTrader, _market, active_playbook, et_day_start, spent_today
 
 SYSTEM = """You run the crypto desk of marco's Alpaca paper-trading account (practice money): a separate account
 that trades crypto against the US dollar, around the clock, every day.
@@ -195,6 +195,7 @@ class CryptoTrader(ClaudeTrader):
                         if account.get("last_equity") else None},
             "performance_vs_btc": perf, "positions": held, "allowed_symbols": list(self.s.crypto_symbols),
             "safety_net": guard.limits(),
+            "us_stock_market_stress": _market(self.store),  # for context only; crypto's cap isn't cut
             "todays_plan_and_notes": [f"[{r['kind']}] {r['text']}" for r in reversed(journal) if r["kind"] != "lesson"],
             "your_lessons": lessons, "your_recent_trades": trades,
             "spent_on_claude_today": f"${spent_today(self.store, self.DESK):.2f} of ${self.daily_cap:.2f}",

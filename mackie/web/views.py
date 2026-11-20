@@ -231,6 +231,7 @@ def claude_page(store, s, broker=None, crypto=None):
         "research": _factory(store, s),
         "paper": _paper_desk(store, s),
         "limit_proposals": _limit_proposals(store),
+        "market": _market_card(store, s),
         "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
@@ -272,6 +273,13 @@ def _thin(points, keep=120):
     step = -(-len(points) // keep)
     out = points[::step]
     return out if out[-1] == points[-1] else out + [points[-1]]
+
+
+def _market_card(store, s):
+    from ..market import current, exposure_cap
+
+    g = current(store)
+    return {**g, "max_exposure": s.max_exposure, "exposure_now": exposure_cap(s, store)} if g else None
 
 
 def _limit_proposals(store):
@@ -405,7 +413,7 @@ def _research_row(t, rank=None, paper=None):
             "why": "passed every test" if t.get("status") == "promoted" else REASONS.get(failed, ""),
             "ts": t.get("ts"), "train_sharpe": tr.get("sharpe"), "sharpe": v.get("sharpe"),
             "spy_sharpe": v.get("spy_sharpe"), "dsr": t.get("dsr"), "trades": v.get("trades"),
-            "monte_carlo": t.get("monte_carlo"),
+            "monte_carlo": t.get("monte_carlo"), "downturns": t.get("downturns"),
             "rank": rank, "paper": paper}
 
 

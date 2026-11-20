@@ -36,6 +36,8 @@ How to work:
   counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
 - The validation years are also reshuffled in month-long blocks 1,000 times; a strategy must beat SPY in 80% of
   those runs, so an edge that comes from one lucky stretch fails.
+- It must also lose no more than SPY in each past sell-off it traded through (2000-02, 2008, 2011, 2015-16 and
+  late 2018), so a strategy that is mostly leverage on the market fails. Trend filters, bonds or cash help here.
 - Write short notes on what you've learned, for your next round."""
 
 

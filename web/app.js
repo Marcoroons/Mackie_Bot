@@ -510,6 +510,15 @@ function paperCard(p) {
     <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
     ${rows || `<div class="empty">Nothing on paper yet. Strategies arrive here when they pass every research test.</div>`}</div>`;
 }
+const MOOD = {calm: ["g", "Calm"], cautious: ["m", "Cautious"], stressed: ["r", "Stressed"]};
+function marketCard(m) {
+  if (!m) return "";
+  const cut = m.exposure_now < m.max_exposure;
+  return `<div class="card"><h3 style="margin-bottom:4px">Market mood <span class="pill ${MOOD[m.level][0]}">${MOOD[m.level][1]}</span> ${info("Worked out by code every night from SPY: is it under its 200-day average, and are its daily swings at least 1.5 times their usual size over the last five years? One sign is cautious, both is stressed. While stressed, the stocks desk may only invest part of its usual cap (Settings).")}</h3>
+    <div class="desc">${esc(m.text)}.</div>
+    <div class="hint">SPY ${ppct(m.spy_vs_200d)} vs its 200-day average · swings ${num(m.swings_vs_usual)}x usual · ${ppct(m.spy_from_high)} from its 1-year high · as of ${esc(m.as_of)}</div>
+    <div class="hint">${cut ? `Stocks desk cap cut to ${pctPlain(m.exposure_now)} of the account (usually ${pctPlain(m.max_exposure)}).` : `Stocks desk cap: ${pctPlain(m.exposure_now)} of the account.`}</div></div>`;
+}
 function limitsCard(items) {
   if (!items || !items.length) return "";
   const pend = items.filter(p => p.status === "pending"), done = items.filter(p => p.status !== "pending").slice(0, 3);
@@ -612,7 +621,7 @@ async function renderClaude() {
           <div class="desc" style="margin-top:4px">$${num(c.spend.today)} of $${num(c.spend.cap)} · $${num(c.spend.month)} this month${c.crypto.on ? ` · stocks $${num(c.spend.stocks)}, crypto $${num(c.spend.crypto)}` : ""}</div></div></div>
       </div>
       ${cryptoCard(c.crypto)}
-      ${limitsCard(c.limit_proposals)}
+      ${marketCard(c.market)}${limitsCard(c.limit_proposals)}
       ${paperCard(c.paper)}
       ${researchCard(c.research)}
       <div class="card"><h3 style="margin-bottom:4px">Stock positions</h3>${c.positions.some(p => p.error) ? `<div class="err">Couldn't read positions from Alpaca.</div>` : ""}
@@ -686,10 +695,11 @@ $("#claude-check").onclick = async () => {
 let settingsData = null;
 async function renderSettings() {
   const s = settingsData = await api("/settings");
-  const pctKeys = ["daily_loss_limit", "max_drawdown", "max_position_pct", "risk_per_trade", "max_exposure"];
+  const pctKeys = ["daily_loss_limit", "max_drawdown", "max_position_pct", "risk_per_trade", "max_exposure", "stress_exposure"];
   const tips = {daily_loss_limit: "Stop all new trades for the day after the account loses this much.", max_drawdown: "Stop new trades if the account falls this far from its high.",
                 max_position_pct: "Largest share of the account in a single position.", risk_per_trade: "Most one trade may lose if its stop is hit, as a share of the trader's money.",
                 max_exposure: "Most of the account invested at once, longs and shorts added up. Over 100% uses margin (borrowed money).",
+                stress_exposure: "While the market gauge says stressed (SPY under its 200-day average and swinging much more than usual), the stocks desk may only use this share of the cap above. 100% turns the cut off.",
                 agent_daily_spend: "Claude stops checking for the day once its API calls have cost this much. Stops on open trades keep working.",
                 max_trades_per_day: "Most new trades Claude may open in one day, so it can't overtrade.",
                 crypto_daily_spend: "The crypto desk stops checking for the day once its API calls have cost this much. The code still checks its stops every minute.",
@@ -810,7 +820,8 @@ async function renderResearchDetail(id) {
     <div class="desc"><b>Result:</b> ${esc(d.why)}.${d.rank ? ` Ranked ${rankText(d)} by validation Sharpe${d.rank.of > 1 ? `, better than ${Math.round(d.rank.beats * 100)}% of them` : ""}.` : ""}</div>
     ${scoreRow("Training", d.years.train, d.scores.train)}${scoreRow("Validation", d.years.validation, d.scores.validation)}${scoreRow("Locked test", d.years.holdout, d.scores.holdout)}
     ${d.monte_carlo ? `<div class="desc"><b>Monte Carlo:</b> beat SPY in ${Math.round((d.monte_carlo.edge_chance || 0) * 100)}% of 1,000 reshuffles of its validation years (needs ${Math.round(d.monte_carlo.need * 100)}%)${d.monte_carlo.without_lucky != null ? `; without its best 5% of trades it made ${ppct(d.monte_carlo.without_lucky)}` : ""}${d.monte_carlo.shuffled_drop != null ? `; the same trades in a bad order drop ${ppct(d.monte_carlo.shuffled_drop)}` : ""}.</div>` : ""}
-    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass the first four rules, once.</div>`}
+    ${d.downturns ? `<div class="desc"><b>In sell-offs:</b> ${[...(d.downturns.crises || []), ...(d.downturns.locked || [])].map(c => `${esc(c.name)} ${ppct(c.growth)} vs SPY ${ppct(c.spy_growth)}`).join("; ") || "it wasn't trading during any of them"}.${d.downturns.regimes ? ` Sharpe on calm days ${sh(d.downturns.regimes.calm?.sharpe)}, on stressed days (SPY under its 200-day average) ${sh(d.downturns.regimes.stressed?.sharpe)}.` : ""}</div>` : ""}
+    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass the first five rules, once.</div>`}
     ${d.paper ? `<div class="desc"><b>Paper desk:</b> ${esc(cap(d.paper.status))}. <a href="#claude">See it on the Claude page</a>.</div>` : ""}
     ${d.parent ? `<div class="desc"><b>Improved from:</b> ${link(d.parent)} (validation Sharpe ${sh(d.parent.sharpe)})</div>` : ""}
     ${d.children.length ? `<div class="desc"><b>Improved versions:</b> ${d.children.map(x => `${link(x)} (${sh(x.sharpe)}, ${esc(R_PILL[x.status]?.[1] || "tested")})`).join(", ")}</div>` : ""}</div>`;

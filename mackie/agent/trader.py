@@ -49,6 +49,9 @@ a cap on total invested, a daily trade limit, a daily loss stop and a drawdown s
 under $5, shorts only if easy to borrow. Closing a position is always allowed. Your <context> shows the live numbers.
 If a safety limit keeps getting in the way of good trades, or looks too loose for the risk you see, you may call
 propose_limit_change once with the evidence. marco decides; until then the limit stands and you work within it.
+Your <context> also has market_stress, the code's gauge of the whole market (SPY's trend and how big its swings are
+against normal). When it says stressed, the total-invested cap is cut and you should favour smaller size, tighter
+risk and cash; read the news on market-wide moves before adding risk.
 
 Data: latest prices are real time (IEX); daily history ends about 16 minutes ago; news is Benzinga via Alpaca. Each
 check costs real money in API calls, so look up what you need for a decision, not everything.
@@ -165,7 +168,10 @@ class ClaudeTrader:
         off = ()
         if self.s.trader_mode == "share":
             off = (*self.s.intraday_symbols, *self.s.weekly_symbols, *self.s.news_symbols)
-        return AgentGuard(self.s, account, positions, self.store.peak_equity(), len(trades), off)
+        from ..market import exposure_cap
+
+        return AgentGuard(self.s, account, positions, self.store.peak_equity(), len(trades), off,
+                          max_exposure=exposure_cap(self.s, self.store))
 
     def context(self, kind, account, positions, guard):
         t = now().astimezone(ET)
@@ -203,6 +209,7 @@ class ClaudeTrader:
             "performance_vs_spy": perf,
             "positions": held,
             "safety_net": guard.limits(),
+            "market_stress": _market(self.store),
             "todays_plan_and_notes": [f"[{r['kind']}] {r['text']}" for r in reversed(journal) if r["kind"] != "lesson"],
             "your_lessons": lessons,
             "your_recent_trades": trades,
@@ -459,6 +466,13 @@ class ClaudeTrader:
                   "cost": round(cost, 6), "tokens_in": tokens[0], "tokens_out": tokens[1], "tool_calls": calls}
         self.store.update("agent_runs", {"id": run_id}, {k: v for k, v in result.items() if k != "kind"})
         return result
+
+
+def _market(store):
+    from ..market import current
+
+    g = current(store)
+    return {k: g.get(k) for k in ("level", "text", "as_of", "spy_vs_200d", "swings_vs_usual", "spy_from_high")} if g else "not measured yet"
 
 
 def proposals(store, limit=100):
