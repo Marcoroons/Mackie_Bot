@@ -5,10 +5,15 @@ rule, stop, target, entry window, day filters and markets). The code backtests e
 since 2016 with the lab's engine (mackie/daytrade/engine.py: signal at a bar's close, entry at the next bar's open,
 stop checked before target, everything sold by the exit time, nothing held overnight).
 
-The years are split like the daily research, and the same four rules decide (mackie/research/loop.py):
+The years are split like the daily research, and the same rules decide (mackie/research/loop.py, gates):
 - training 2016-2021: full results shown to Claude
-- validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) with at least MIN_TRADES trades,
-  then the deflated Sharpe after counting every day-trade strategy tried, then the 20% nudge test
+- validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) with at least MIN_TRADES trades;
+  growth at least 4% a year (no cash to beat: nothing is held overnight); at least half the training Sharpe;
+  a positive return in more than half of the years 2016-2023; at most 6 tunable settings (count_params); the
+  deflated Sharpe after counting every day-trade strategy tried; the 20% nudge test; still beating SPY at twice
+  COST_PCT; then Monte Carlo and the sell-offs
+- capacity (capacity(), shown only): dollars it could run before its average trade is over 1% of the least traded
+  market's median daily dollar volume in the validation years, from the 5-minute bars' volume
 - holdout 2024 onward: locked, checked once, must beat SPY's Sharpe and grow more than SPY at SPY's risk
 Winners go to the paper desk as "day" strategies (3 months there, then marco decides).
 """
@@ -16,6 +21,7 @@ import copy
 import json
 from datetime import date
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
@@ -32,6 +38,7 @@ PAPER_COST_PCT = 0.06  # twice that on the paper desk, like the daily strategies
 MIN_TRADES = 40        # in the two validation years; fewer and the Sharpe can't be trusted
 HOLDOUT_MIN_TRADES = 20
 BENCH = "SPY"
+CAPACITY_SHARE = 0.01  # capacity: the average trade may be at most this share of a market's median daily dollar volume
 
 
 def is_day(t):
@@ -111,16 +118,53 @@ def _slice(daily, trades, spy, span, min_trades):
     return out
 
 
-def evaluate(recipe, days, include_holdout=False):
+def evaluate(recipe, days, include_holdout=False, cost_pct=COST_PCT):
     """Scores for each slice, the same shape as the daily engine's. The holdout only when asked (once)."""
-    daily, trades = returns(recipe, days)
+    daily, trades = returns(recipe, days, cost_pct)
     if daily.empty:
         return {"train": None, "validation": None}
     spy = bench(days)
-    out = {"train": _slice(daily, trades, spy, TRAIN, 0), "validation": _slice(daily, trades, spy, VALIDATION, MIN_TRADES)}
+    out = {"train": _slice(daily, trades, spy, TRAIN, 0), "validation": _slice(daily, trades, spy, VALIDATION, MIN_TRADES),
+           "years": engine.yearly(daily, None, (TRAIN[0], VALIDATION[1]))}
     if include_holdout:
         out["holdout"] = _slice(daily, trades, spy, HOLDOUT, HOLDOUT_MIN_TRADES)
     return out
+
+
+FILTERS = ("stop_pct", "trail_pct", "min_gap_pct", "max_gap_pct", "trend_days", "min_prev_range_pct")
+TIMING = ("earliest_entry", "latest_entry", "exit_time", "max_trades_per_day")
+
+
+def count_params(recipe):
+    """Settings that could be tuned: every setting of the entry rule (defaults count, the rule always uses them),
+    each optional stop or day filter that is switched on, target_value unless the rule's own target is used, and
+    each entry/exit time or trades-per-day limit moved from the lab's default. Pick-one choices (entry rule,
+    direction, target type, markets) aren't counted."""
+    s = strategy(recipe)
+    n = len(ENTRIES[s.entry].settings) + sum(getattr(s, k) not in (None, 0) for k in FILTERS)
+    n += s.target != "natural"
+    return n + sum(getattr(s, k) != DayStrategy.model_fields[k].default for k in TIMING)
+
+
+def capacity(recipe, days, share=CAPACITY_SHARE):
+    """Roughly how many dollars the strategy could run before its average trade is more than `share` of the median
+    daily dollar volume (close x volume, summed over the 5-minute bars) of the least traded of its markets, in the
+    validation years. Each market gets an equal slice of the account, so a trade is the account / number of markets.
+    Shown only, not a rule. {"dollars": None, "note": ...} when the bars carry no volume."""
+    markets = recipe.get("markets") or []
+    lo, hi = (pd.Timestamp(x) for x in VALIDATION)
+    medians = {}
+    for m in markets:
+        dollars = [float(np.sum(d.close * d.volume)) for d in days.get(m, []) if lo <= d.date <= hi]
+        dollars = [x for x in dollars if x > 0]
+        if dollars:
+            medians[m] = float(np.median(dollars))
+    missing = [m for m in markets if m not in medians]
+    if not markets or missing:
+        return {"dollars": None, "note": f"no volume in the 5-minute bars for {', '.join(missing) or 'its markets'}"}
+    tight = min(medians, key=medians.get)
+    return {"dollars": share * medians[tight] * len(markets), "market": tight, "median_dollar_volume": medians[tight],
+            "share": share, "note": f"each trade at most {share:.0%} of {tight}'s median day of trading"}
 
 
 NUDGED = ("stop_pct", "target_value", "trail_pct", "min_gap_pct", "max_gap_pct", "min_prev_range_pct")
@@ -187,6 +231,10 @@ How to work:
 - A strategy must still make money without its best 5% of trades, and beat SPY in 80% of 1,000 reshuffles of
   its validation years, so many small reliable wins beat a few big lucky ones.
 - It must lose no more than SPY over the late-2018 sell-off, the 2020 Covid crash and the 2022 bear market.
+- It must also grow at least 4% a year in validation, keep at least half its training Sharpe there, make money in
+  more than half of the years 2016-2023, still beat SPY at double the costs, and have at most 6 tunable settings
+  (the entry rule's settings, each stop or day filter switched on, target_value unless the target is "natural",
+  and each time or trades-per-day limit moved from its default).
 - Write short notes on what you've learned, for your next round."""
 
 FOCUS = [

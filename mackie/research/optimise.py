@@ -5,7 +5,8 @@ they failed a rule) get worked on in two ways:
 
 1. The code tunes them, free: it nudges one setting at a time (lookbacks, entry levels, the market filter, sizing,
    rebalancing, volatility target) and keeps a change only if it helps on the TRAINING years (1995-2012). The best
-   tuned version is then tested like any new strategy, so the validation years stay an honest check.
+   tuned version is then tested like any new strategy (loop.score, the same rules), so the validation years stay
+   an honest check. A change that would give it more than MAX_PARAMS settings isn't tried.
 2. Part of each night's Claude batch is "improve these": Claude sees each near-miss's recipe, scores and why it
    failed, and proposes one improved version of each.
 
@@ -25,7 +26,7 @@ import copy
 from collections import Counter
 
 from . import engine
-from .loop import _key, score, why_failed
+from .loop import MAX_PARAMS, _key, score, why_failed
 
 NEAR = 0.85           # validation Sharpe at least this share of SPY's counts as a near-miss
 MAX_CHILDREN = 3      # stop working on a strategy once it has this many improved versions
@@ -42,6 +43,14 @@ WINNER_CHILDREN = 6   # stop improving a winner once it has this many improved v
 
 REASONS = {"no_result": "it never took a position",
            "validation": "its validation-years Sharpe didn't beat SPY's (or, for a day trade, it traded too rarely)",
+           "money": "it didn't earn at least 4% a year more than cash in the validation years "
+                    "(a day trade: it didn't grow 4% a year)",
+           "walk_forward": "its validation Sharpe fell to under half its training Sharpe, so it looks fitted to the "
+                           "training years",
+           "consistency": "it beat cash (a day trade: made money) in only half of its training and validation years "
+                          "or fewer",
+           "params": "it has more than 6 settings that could be tuned, so it's easy to fit to the past",
+           "costs": "at double the trading costs its validation Sharpe no longer beat SPY's",
            "dsr": "its edge wasn't strong enough to rule out luck after counting every strategy tried",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
            "monte_carlo": "reshuffling its test years showed the edge over SPY was too often luck "
@@ -49,6 +58,9 @@ REASONS = {"no_result": "it never took a position",
            "downturn": "it lost more than SPY in a past sell-off",
            "holdout": "it failed the locked holdout test",
            "upgrade": "it passed every test but wasn't 10% better than the winner it tried to improve"}
+# Rules a near-miss may have failed and still be worked on (every rule before the locked test)
+FIXABLE = ("validation", "money", "walk_forward", "consistency", "params", "dsr", "robust", "costs", "monte_carlo",
+           "downturn")
 
 
 def near_misses(trials, limit, skip=(), kind=None):
@@ -59,7 +71,7 @@ def near_misses(trials, limit, skip=(), kind=None):
     out = []
     for t in trials:
         v = t.get("validation") or {}
-        if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in ("validation", "dsr", "robust", "monte_carlo", "downturn")
+        if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in FIXABLE
                 and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * v.get("spy_sharpe", 0)
                 and children[t["id"]] < MAX_CHILDREN):
             out.append(t)
@@ -165,7 +177,7 @@ def tune_one(recipe, close, max_evals=MAX_EVALS):
         for r in _variants(best):
             if evals >= max_evals:
                 break
-            if _key(r) in seen:
+            if _key(r) in seen or engine.count_params(r) > MAX_PARAMS:  # it would only fail the "few settings" rule
                 continue
             seen.add(_key(r))
             s = train_sharpe(r)

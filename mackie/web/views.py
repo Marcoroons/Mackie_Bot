@@ -316,6 +316,37 @@ def research_list(store, kind="all", status="all", q="", sort="validation", offs
                       for t in picked[offset:offset + limit]]}
 
 
+def _checks(t):
+    """The rules a trial reached, in order, with the numbers behind them: [{rule, label, passed, text}].
+    Trials scored before a rule existed just don't list it."""
+    from ..research.checks import LABELS
+
+    c, out = t.get("checks") or {}, []
+
+    def add(rule, x, text):
+        out.append({"rule": rule, "label": LABELS[rule], "passed": bool(x.get("passed")), "text": text})
+
+    if c.get("money"):
+        x = c["money"]
+        what = "growth" if _kind(t) == "day" else "above cash"
+        add("money", x, f"{x['edge']:+.1%} a year {what} in the validation years (needs {x['need']:+.0%})")
+    if c.get("walk_forward"):
+        x = c["walk_forward"]
+        add("walk_forward", x, "training Sharpe not above 0, nothing to compare" if x["ratio"] is None else
+            f"validation Sharpe is {x['ratio']:.0%} of the training Sharpe {x['train_sharpe']:.2f} (needs {x['need']:.0%})")
+    if c.get("consistency"):
+        x = c["consistency"]
+        add("consistency", x, f"ahead in {x['good_years']} of {x['years']} training and validation years (needs more than half)")
+    if c.get("params"):
+        x = c["params"]
+        add("params", x, f"{x['count']} settings that could be tuned (at most {x['max']})")
+    if c.get("costs"):
+        x = c["costs"]
+        add("costs", x, "no validation result at double costs" if x["sharpe"] is None else
+            f"at {x['multiple']:g}x costs, validation Sharpe {x['sharpe']:.2f} vs SPY {x['spy_sharpe']:.2f}")
+    return out
+
+
 def research_detail(store, trial_id):
     """One strategy: what it does, every score, how it ranks, where it came from and what came of it."""
     from ..research import factory, intraday
@@ -335,6 +366,7 @@ def research_detail(store, trial_id):
     return {**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "hypothesis": t.get("hypothesis"),
             "rules": rules, "plain": _plain(t.get("recipe")), "recipe": t.get("recipe"), "years": years,
             "scores": {k: t.get(k) for k in ("train", "validation", "holdout") if t.get(k)},
+            "checks": _checks(t), "capacity": t.get("capacity"),
             "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
             "children": [_research_row(x, ranks.get(x.get("id")), paper.get(x.get("id")))
                          for x in trials if x.get("parent_id") == trial_id]}

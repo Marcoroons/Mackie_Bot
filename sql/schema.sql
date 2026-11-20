@@ -125,6 +125,11 @@ create table if not exists research_trials (
 alter table research_trials add column if not exists failed_at text;  -- no_result | validation | dsr | robust | holdout
 alter table research_trials add column if not exists parent_id bigint;
 alter table research_trials add column if not exists origin text default 'claude';  -- claude | improved | tuned
+-- failed_at also takes money | walk_forward | consistency | params | costs | monte_carlo | downturn | upgrade
+alter table research_trials add column if not exists monte_carlo jsonb;
+alter table research_trials add column if not exists downturns jsonb;
+alter table research_trials add column if not exists checks jsonb;    -- the numbers behind money .. params and costs
+alter table research_trials add column if not exists capacity jsonb;  -- dollars it could run (shown only), or a note
 
 -- Day trading studio: strategies (with every version), Claude's chats, carrot points and lessons
 create table if not exists daytrade_strategies (
