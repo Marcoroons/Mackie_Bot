@@ -2,12 +2,11 @@ import time
 from datetime import timedelta
 
 import pytest
-from daytrade_fakes import FakeClaude, fake_alpaca_bars, text, tool
+from daytrade_fakes import FakeClaude, text, tool
 from fakes import FakeBroker
 from fastapi.testclient import TestClient
 
 from mackie.config import Settings
-from mackie.daytrade.data import MarketData
 from mackie.store import MemoryStore, now
 from mackie.web.api import create_app
 
@@ -21,17 +20,13 @@ def setup(monkeypatch):
     for i, (eq, spy) in enumerate([(100_000, 500), (101_000, 502), (102_340, 505)]):
         store.insert("equity_snapshots", {"ts": t - timedelta(days=2 - i), "equity": eq, "last_equity": 101_000,
                                           "spy_price": spy})
-    store.insert("orders", {"submitted_at": t, "bot": "intraday", "symbol": "QQQ", "side": "buy", "qty": 12,
+    store.insert("orders", {"submitted_at": t, "bot": "claude", "symbol": "QQQ", "side": "buy", "qty": 12,
                             "status": "filled", "reason": "breakout"})
-    store.insert("orders", {"submitted_at": t, "bot": "news", "symbol": "TSLA", "side": "buy",
+    store.insert("orders", {"submitted_at": t, "bot": "claude", "symbol": "TSLA", "side": "buy",
                             "status": "rejected_by_risk", "reason": "daily loss limit"})
-    store.insert("bot_runs", {"started_at": t, "status": "ok"})
-    fake = FakeClaude([[text("Testing your idea."), tool("run_backtest", {"strategy": {
-        "name": "Dip buyer", "entry": "rsi_reversion", "markets": ["QQQ"], "start": "2023-01-01"}})],
-        [tool("decline_suggestion", {"suggestion": "buy dips", "reason": "loses after costs"})],
-        [text("I declined it: it loses after costs.")]])
+    fake = FakeClaude([])
     settings = Settings(alpaca_key="k", alpaca_secret="s", anthropic_key="a", supabase_url=None, supabase_key=None)
-    app = create_app(settings, store, FakeBroker(), MarketData("k", "s", fetch=fake_alpaca_bars), coach_client=fake)
+    app = create_app(settings, store, FakeBroker(), claude_client=fake)
     client = TestClient(app)
     token = client.post("/api/login", json={"password": "secret"}).json()["token"]
     client.headers["Authorization"] = f"Bearer {token}"
@@ -53,41 +48,27 @@ def test_password_and_home(setup):
     assert TestClient(client.app).get("/api/home").status_code == 401
     h = client.get("/api/home?period=1W").json()
     assert h["value"] == 102_340 and h["spy_value"] == pytest.approx(101_000)
-    assert h["trades_today"] == 1 and h["trades"][0]["what"] == "12 QQQ"
-    assert [b["name"] for b in h["bots"]] == ["Minute trader", "Weekly rotation", "News reader"]
+    assert h["trades_today"] == 1 and h["trades"][0]["what"] == "12 QQQ" and h["trades"][0]["bot"] == "Claude"
+    assert "bots" not in h and h["trader"]["share"] == 1.0
 
 
-def test_strategies_backtest_and_versions(setup):
+def test_lab_is_gone(setup):
     client, _, _ = setup
-    s = client.get("/api/strategies").json()
-    assert len(s["bots"]) == 3 and len(s["daytrade"]) == 3
-    sid = s["daytrade"][0]["id"]
-    job = wait(client, client.post(f"/api/strategies/{sid}/backtest", json={}).json()["job"])
-    assert job["status"] == "done", job
-    r = job["result"]
-    assert r["exam_starts"] and r["curve"] and set(r["by_market"]) <= {"QQQ", "IWM", "DIA"} and r["trades"]
-    assert client.get("/api/strategies").json()["daytrade"][0]["last_result"]["all"]["sharpe"] is not None
-
-    spec = client.get(f"/api/strategies/{sid}").json()["spec"]
-    bad = client.put(f"/api/strategies/{sid}", json={"spec": {**spec, "markets": ["BTC"]}})
-    assert bad.status_code == 422
-    saved = client.put(f"/api/strategies/{sid}", json={"spec": {**spec, "name": "ORB 2"}, "note": "rename"}).json()
-    assert saved["name"] == "ORB 2" and len(saved["versions"]) == 2
-    back = client.post(f"/api/strategies/{sid}/restore", json={"version": 1}).json()
-    assert back["name"] == "Opening range breakout" and len(back["versions"]) == 3
-    assert client.get("/api/catalog").json()["entries"]["gap_fade"]["settings"]["gap_pct"]["low"] == 0.1
+    for path in ("/api/lab", "/api/catalog", "/api/strategies/1"):
+        assert client.get(path).status_code == 404
+    assert client.post("/api/lab/messages", json={"text": "hi"}).status_code in (404, 405)
+    assert set(client.get("/api/strategies").json()) == {"paper"}
 
 
-def test_lab_chat_cards(setup):
-    client, _, fake = setup
-    job = wait(client, client.post("/api/lab/messages", json={"text": "buy dips on QQQ"}).json()["job"])
-    assert job["status"] == "done" and "declined" in job["result"]["reply"]
-    assert any(e["kind"] == "declined" for e in job["events"])
-    lab = client.get("/api/lab").json()
-    kinds = [i.get("kind") or i["role"] for i in lab["items"]]
-    assert kinds == ["me", "claude", "backtest", "declined", "claude"]
-    assert lab["declined"][0]["reason"] == "loses after costs"
-    assert client.post("/api/lab/reset").json()["ok"] and client.get("/api/lab").json()["items"] == []
+def test_ideas_box(setup):
+    client, store, _ = setup
+    assert client.post("/api/ideas", json={"text": "  "}).status_code == 422
+    out = client.post("/api/ideas", json={"text": "Buy the dip in QQQ after three red days"}).json()
+    assert out["ideas"][0]["text"] == "Buy the dip in QQQ after three red days" and out["ideas"][0]["status"] == "waiting"
+    client.post("/api/ideas", json={"text": "Second idea"})
+    assert [i["text"] for i in client.get("/api/ideas").json()["ideas"]] == ["Second idea",
+                                                                             "Buy the dip in QQQ after three red days"]
+    assert store.get_state("research_ideas")["items"][0]["id"] == 1
 
 
 def test_settings_change_what_the_bots_use(setup):
@@ -99,7 +80,6 @@ def test_settings_change_what_the_bots_use(setup):
     assert s["values"] == {**s["values"], "trading_enabled": False, "risk_per_trade": 0.005}
     live = Settings().with_overrides(store)
     assert live.trading_enabled is False and live.risk_per_trade == 0.005
-    assert client.get("/api/home").json()["bots"][0]["status"][0] == "Paused"
     a = client.get("/api/activity?days=7").json()
     titles = [i["title"] for i in a["items"]]
     assert "You changed settings" in titles and "Bought 12 QQQ" in titles and a["summary"]["blocked"] == 1
@@ -114,6 +94,9 @@ def test_claude_page_and_who_trades(setup):
                                                            "result": {"done": True}}]})
     c = client.get("/api/claude").json()
     assert c["mode"] == "claude" and c["share"] == 1.0 and c["plan"]["text"] == "Stay patient."
+    assert c["scoreboard"] is None
+    store.set_state("claude_scoreboard", {"start": "2026-11-21", "end": "2027-02-21", "growth": 0.02, "spy_growth": 0.01})
+    assert client.get("/api/claude").json()["scoreboard"]["end"] == "2027-02-21"
     assert c["spend"]["today"] == 0.12 and c["lessons"][0]["text"].startswith("Wait")
     assert client.get("/api/home").json()["trader"]["last"]["summary"] == "Bought NVDA on strength."
     titles = [i["title"] for i in client.get("/api/activity").json()["items"]]
@@ -121,7 +104,7 @@ def test_claude_page_and_who_trades(setup):
     assert client.put("/api/settings", json={"trader_mode": "robot"}).status_code == 422
     s = client.put("/api/settings", json={"trader_mode": "share", "max_trades_per_day": 5, "agent_daily_spend": 2}).json()
     assert s["values"]["trader_mode"] == "share" and s["values"]["max_trades_per_day"] == 5
-    assert "Who trades: Claude trades the whole account to Claude 60%, code bots 40%" in s["history"][-1]["changes"]
+    assert "Who trades: Claude trades the whole account to Claude trades 60%, the rest stays in cash" in s["history"][-1]["changes"]
     assert Settings(anthropic_key="a").with_overrides(store).claude_share == 0.6
 
 

@@ -13,7 +13,7 @@ from .store import now
 STATE = "limit_proposals"
 COOLDOWN_DAYS = 7
 KEYS = ("risk_per_trade", "daily_loss_limit", "max_drawdown", "max_position_pct", "max_exposure", "stress_exposure",
-        "max_trades_per_day", "crypto_max_trades", "agent_daily_spend", "crypto_daily_spend")
+        "max_trades_per_day", "agent_daily_spend")  # the crypto desk's limits left with it when it was parked
 WHOLE = {"max_trades_per_day", "crypto_max_trades"}
 MONEY = {"agent_daily_spend", "crypto_daily_spend"}
 

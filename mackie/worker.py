@@ -2,24 +2,25 @@
 
     python -m mackie worker
 
-- While the market is open: runs the bots every TICK_SECONDS (default 60).
-- While it's closed: records an account snapshot every 30 minutes.
+- Account snapshots (equity, SPY and positions, for the home page and the daily report): every TICK_SECONDS
+  (default 60) while the market is open, every 30 minutes while it's closed.
 - Claude, when it's the trader (TRADER_MODE, or Settings > Who trades): a plan at the first check of the day, a
   check every AGENT_EVERY_MINUTES while the market is open, and a review after the close (mackie/agent/trader.py).
-- The crypto desk (its own account, when ALPACA_CRYPTO_API_KEY is set): stops and targets checked every loop, a
-  plan each UTC day, a check every CRYPTO_EVERY_MINUTES and a review of the day before (mackie/agent/crypto_desk.py).
-- Once a night (after RESEARCH_HOUR_UTC, default 6, after the US close): scores the paper desk (mackie/paper.py), tunes the near-misses (mackie/research/optimise.py), sends the research factory's batch of RESEARCH_PER_DAY
-  strategies and precomputes the dashboards. When the batch is done (usually within the hour) the worker
-  backtests every strategy in it (mackie/research/factory.py).
+- Once a night (after RESEARCH_HOUR_UTC, default 6, after the US close): scores the paper desk (mackie/paper.py),
+  tunes the near-misses (mackie/research/optimise.py), updates the Claude desk scoreboard (mackie/scoreboard.py) and
+  sends the research factory's batch of RESEARCH_PER_DAY strategies, with marco's waiting ideas
+  (mackie/research/ideas.py). When the batch is done (usually within the hour) the worker backtests every strategy
+  in it (mackie/research/factory.py).
 - Once a day (after REPORT_HOUR_UTC, default 12): the daily report on Telegram and the Claude page (mackie/report.py).
-- Every loop writes a heartbeat, so GitHub's scheduled runs stand down while the worker is alive.
+- Every loop writes a heartbeat, so GitHub's scheduled research run stands down while the worker is alive.
+
+The crypto desk (mackie/agent/crypto_desk.py) is parked: the worker doesn't run it.
 """
 import os
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from .bots import tick
 from .store import now
 
 HEARTBEAT_FRESH = timedelta(minutes=5)
@@ -51,7 +52,23 @@ def _minute_days(settings):
     return lambda markets: _MINUTE_DATA["data"](markets, DATA_START)
 
 
-def nightly(settings, store):
+def snapshot(broker, store):
+    """Saves the account's equity (with SPY's price, for the home page's comparison) and its positions."""
+    account, positions = broker.account(), broker.positions()
+    spy = None
+    try:
+        spy = broker.latest_prices(["SPY"]).get("SPY")
+    except Exception as e:  # the benchmark price is nice to have, never worth losing a snapshot over
+        print(f"Could not fetch SPY price: {e}")
+    ts = now()
+    store.insert("equity_snapshots", {"ts": ts, **account, "spy_price": spy})
+    claude = (store.get_state("claude") or {}).get("positions", {})
+    for symbol, p in positions.items():
+        store.insert("position_snapshots", {"ts": ts, "bot": "claude" if symbol in claude else "other",
+                                            "symbol": symbol, **p})
+
+
+def nightly(settings, store, broker=None):
     try:
         close = _closes()
     except Exception:
@@ -97,6 +114,12 @@ def nightly(settings, store):
             calibrate(store, close)
         except Exception:
             print(f"rule calibration failed\n{traceback.format_exc(limit=3)}")
+    try:  # the Claude desk's 3-month test against SPY (mackie/scoreboard.py)
+        from .scoreboard import update as scoreboard_update
+
+        scoreboard_update(store, broker, close)
+    except Exception:
+        print(f"claude scoreboard failed\n{traceback.format_exc(limit=3)}")
     if settings.anthropic_key:
         try:
             from .research.factory import submit
@@ -104,12 +127,9 @@ def nightly(settings, store):
             submit(store, settings)
         except Exception:
             print(f"research batch failed\n{traceback.format_exc(limit=3)}")
-    from .precompute import run
-
-    run(settings, store)
 
 
-def step(settings, broker, store, scorer, state, clock=None, crypto=None):
+def step(settings, broker, store, state, clock=None):
     """One pass of the loop. `state` carries what's been done between passes. Returns what ran."""
     ran = []
     t = clock or datetime.now(timezone.utc)
@@ -117,13 +137,14 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
         state["last_nightly"] = store.get_state("worker").get("last_nightly")
     state.setdefault("started", t.isoformat())
     store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "last_nightly": state["last_nightly"]})
-    if broker.clock()["is_open"]:
-        print(f"{t:%H:%M:%S} tick: {tick(settings, broker, store, scorer)}")
-        ran.append("tick")
-    elif state.get("last_snapshot") is None or t - state["last_snapshot"] >= timedelta(minutes=30):
-        tick(settings, broker, store, scorer)  # market closed: records a snapshot only
-        state["last_snapshot"] = t
-        ran.append("snapshot")
+    is_open = broker.clock()["is_open"]
+    if is_open or state.get("last_snapshot") is None or t - state["last_snapshot"] >= timedelta(minutes=30):
+        try:
+            snapshot(broker, store)
+            state["last_snapshot"] = t
+            ran.append("snapshot")
+        except Exception:
+            print(f"account snapshot failed\n{traceback.format_exc(limit=3)}")
     live = settings.with_overrides(store)
     if live.claude_share > 0:
         try:
@@ -136,17 +157,6 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
                 ran.append(f"claude:{result.get('kind')}")
         except Exception:
             print(f"claude run failed\n{traceback.format_exc(limit=5)}")
-    if crypto is not None and live.crypto_on:
-        try:
-            from .agent.crypto_desk import run_due as crypto_due
-
-            result = crypto_due(live, crypto, store)
-            if result.get("kind") or result.get("closed"):
-                print(f"{t:%H:%M:%S} crypto: {result.get('kind')} {result.get('status', '')} "
-                      f"closed={result.get('closed')} {str(result.get('summary', ''))[:200]}")
-                ran.append(f"crypto:{result.get('kind')}")
-        except Exception:
-            print(f"crypto desk failed\n{traceback.format_exc(limit=5)}")
     if settings.anthropic_key:
         try:
             from .research.factory import collect
@@ -158,7 +168,7 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
     try:
         from .report import send_due
 
-        if send_due(store, live, crypto, int(os.environ.get("REPORT_HOUR_UTC", "12")), t):
+        if send_due(store, live, int(os.environ.get("REPORT_HOUR_UTC", "12")), t):
             ran.append("report")
     except Exception:
         print(f"daily report failed\n{traceback.format_exc(limit=3)}")
@@ -167,7 +177,7 @@ def step(settings, broker, store, scorer, state, clock=None, crypto=None):
     if t.hour >= hour and state.get("last_nightly") != today:
         state["last_nightly"] = today
         store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "last_nightly": today})
-        nightly(live, store)
+        nightly(live, store, broker)
         ran.append("nightly")
     return ran
 
@@ -194,20 +204,34 @@ def agreed_limits(store):
     return changes
 
 
-def run(settings, broker, store, scorer):
+def swing_months(store):
+    """Once: swing strategies need 2 months on paper, not 6 (marco, 2026-11-21). Lowers a value saved earlier on the
+    Settings page; day strategies keep their 3. It can be changed there again afterwards."""
+    saved = store.get_state("settings") or {}
+    if saved.get("swing_months_2"):
+        return []
+    changes = []
+    old = saved.get("graduate_months_swing")
+    if old is not None and float(old) > 2:
+        changes.append(f"Months on paper: swing strategies: {float(old):g} to 2 (asked by marco)")
+        saved["graduate_months_swing"] = 2
+    saved["swing_months_2"] = True
+    if changes:
+        saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
+    store.set_state("settings", saved)
+    return changes
+
+
+def run(settings, broker, store):
     every = int(os.environ.get("TICK_SECONDS", "60"))
     state = {}
-    crypto = None
-    from .crypto import make_crypto
-
     agreed_limits(store)
-
-    crypto = make_crypto(settings, store)
-    print(f"worker started: ticking every {every}s while the market is open"
-          + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new buys)"))
+    swing_months(store)
+    print(f"worker started: checking every {every}s"
+          + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new trades)"))
     while True:
         try:
-            step(settings, broker, store, scorer, state, crypto=crypto)
+            step(settings, broker, store, state)
         except Exception:
             print(f"worker step failed\n{traceback.format_exc(limit=5)}")
         time.sleep(every)

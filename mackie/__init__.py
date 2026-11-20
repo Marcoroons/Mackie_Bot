@@ -1,1 +1,1 @@
-"""Mackie_Bot: paper-trading bots (intraday, weekly, news) with Supabase storage and a Streamlit dashboard."""
+"""Mackie_Bot: Claude trades a paper account; nightly strategy research and a paper desk; Supabase; a web app."""

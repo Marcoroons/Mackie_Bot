@@ -1,5 +1,4 @@
 """What each page of the website shows, built from the Supabase tables."""
-import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -9,6 +8,7 @@ from ..store import now
 
 ET = ZoneInfo("America/New_York")
 PERIODS = {"1W": 7, "1M": 30, "1Y": 365, "All": None}
+# Who placed an order. The first three are the old code bots (removed in Nov 2026); their past orders keep the names.
 BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader", "claude": "Claude"}
 
 
@@ -28,64 +28,6 @@ def _num(v):
         return None
 
 
-def bots_overview(store, s):
-    runs = store.recent("bot_runs", "started_at", limit=1)
-    last = runs[0] if runs else None
-    beat = store.get_state("worker").get("heartbeat")
-    alive = bool(beat) and now() - _t(beat) < timedelta(minutes=5)
-    latest = store.recent("position_snapshots", "ts", limit=200)
-    stamp = latest[0]["ts"] if latest else None
-    positions = [p for p in latest if p["ts"] == stamp]
-
-    if not s.trading_enabled:
-        status = ["Paused", "a", "Trading is turned off in Settings, so no new buys."]
-    elif s.claude_share >= 1:
-        status = ["Standing by", "m", "Claude trades the whole account (Settings > Who trades). This bot can still be "
-                  "backtested."]
-    elif last and last.get("status") == "error":
-        status = ["Error", "r", (last.get("message") or "")[:300]]
-    elif alive or (last and now() - _t(last["started_at"]) < timedelta(days=1)):
-        status = ["Running", "g", "Checks the market every minute while it's open." if alive
-                  else "Runs on GitHub's schedule every 10 minutes."]
-    else:
-        status = ["Idle", "m", "No bot run in the last day. Is the Railway service running?"]
-
-    bots = [
-        {"key": "intraday", "name": BOT_NAMES["intraday"], "allocation": s.alloc_intraday,
-         "desc": f"Buys {', '.join(s.intraday_symbols)} when the price breaks above the first 15 minutes' high",
-         "what": "Watches the first 15 minutes after the 9:30 open. If the price then closes above that range's high, it "
-                 "buys with a stop at the range's low and a target of twice the risk, and sells everything by 15:50.",
-         "settings": [["Markets", ", ".join(s.intraday_symbols), "Which funds this bot trades."],
-                      ["Opening range", "15 min", "How long it watches before deciding."],
-                      ["Target", "2x the risk", "Where it takes profit."],
-                      ["Share of the account", f"{s.alloc_intraday:.0%}", "Most of the account this bot may use."]]},
-        {"key": "weekly", "name": BOT_NAMES["weekly"], "allocation": s.alloc_weekly,
-         "desc": f"Each week holds whichever of {', '.join(s.weekly_risky)} or {s.weekly_safe} is strongest",
-         "what": f"Once a week it compares the last year's return of {', '.join(s.weekly_risky)} and holds the winner. If "
-                 f"neither beat cash ({s.weekly_cash}), it holds bonds ({s.weekly_safe}) instead.",
-         "settings": [["Funds", ", ".join(s.weekly_symbols), "The choices it rotates between."],
-                      ["Look-back", "12 months", "How much history it compares."],
-                      ["Share of the account", f"{s.alloc_weekly:.0%}", "Most of the account this bot may use."]]},
-        {"key": "news", "name": BOT_NAMES["news"], "allocation": s.alloc_news,
-         "desc": "Claude reads headlines and buys on strong good news",
-         "what": "Claude scores each new headline from -1 (very bad) to +1 (very good). If the score and Claude's "
-                 "confidence are high enough, the bot buys and holds for a few days, with a stop and a target.",
-         "settings": [["Stocks", ", ".join(s.news_symbols), "Which companies it reads news about."],
-                      ["Buy when score is above", f"{s.news_min_sentiment:g}", "Higher means fewer, surer trades."],
-                      ["And confidence above", f"{s.news_min_confidence:g}", "How sure Claude must be."],
-                      ["Hold for", f"{s.news_hold_days} days", "Days to keep the position."],
-                      ["Stop / target", f"-{s.news_stop_pct:.0%} / +{s.news_target_pct:.0%}", "When it sells early."],
-                      ["Share of the account", f"{s.alloc_news:.0%}", "Most of the account this bot may use."]]},
-    ]
-    for b in bots:
-        mine = [p for p in positions if p.get("bot") == b["key"]]
-        b["status"] = status
-        b["positions"] = len(mine)
-        b["open_pl"] = sum(_num(p.get("unrealized_pl")) or 0 for p in mine)
-        b["invested"] = sum(_num(p.get("market_value")) or 0 for p in mine)
-    return bots
-
-
 def _order_row(o, s):
     side = (o.get("side") or "").lower()
     qty, notional = _num(o.get("qty")), _num(o.get("notional"))
@@ -96,19 +38,17 @@ def _order_row(o, s):
             "amount": notional}
 
 
-def home(store, s, book, period="1M"):
+def home(store, s, period="1M"):
     days = PERIODS.get(period, 30)
     since = now() - timedelta(days=days) if days else None
     eq = list(reversed(store.recent("equity_snapshots", "ts", since=since, limit=20000)))
-    out = {"period": period, "bots": bots_overview(store, s)}
+    out = {"period": period}
     orders = [o for o in store.recent("orders", "submitted_at", limit=50) if o.get("status") != "rejected_by_risk"]
     today = [o for o in orders if _t(o["submitted_at"]) >= _today_start()]
     out["trades"] = [_order_row(o, s) for o in (today or orders)[:8]]
     out["trades_are_today"] = bool(today)
     rounds = store.recent("research_rounds", "ts", limit=1)
-    lessons = book.lessons(1)
-    out["claude"] = (rounds[0]["notes"][:600] if rounds and rounds[0].get("notes")
-                     else lessons[0]["lesson"] if lessons else None)
+    out["claude"] = rounds[0]["notes"][:600] if rounds and rounds[0].get("notes") else None
     if not eq:
         out["empty"] = True
         return out
@@ -134,7 +74,7 @@ def home(store, s, book, period="1M"):
     return out
 
 
-def activity(store, book, s, days=1):
+def activity(store, s, days=1):
     since = now() - timedelta(days=days)
     items = []
     for o in store.recent("orders", "submitted_at", since=since, limit=500):
@@ -150,10 +90,6 @@ def activity(store, book, s, days=1):
                           "title": f"{verb} {row['what']}",
                           "detail": f"{row['bot']}: {o.get('reason') or ''}".strip(": "),
                           "amount": row["amount"]})
-    for r in store.recent("bot_runs", "started_at", since=since, limit=500):
-        if r.get("status") == "error":
-            items.append({"ts": str(r["started_at"]), "kind": "alert", "icon": "!", "tone": "r",
-                          "title": "A bot run failed", "detail": (r.get("message") or "")[:300]})
     for r in store.recent("agent_runs", "ts", since=since, limit=300):
         if r.get("status") in ("ok", "refused", "error") and (r.get("kind") != "check" or r.get("actions")
                                                               or r.get("status") != "ok"):
@@ -165,19 +101,6 @@ def activity(store, book, s, days=1):
     for r in store.recent("research_rounds", "ts", since=since, limit=50):
         items.append({"ts": str(r["ts"]), "kind": "research", "icon": "✦", "tone": "ac",
                       "title": "Claude finished a research round", "detail": (r.get("notes") or "")[:300]})
-    names = {r["id"]: r["name"] for r in book.strategies(include_declined=True)}
-    prizes = [p for p in book.prizes() if _t(p["ts"]) >= since]
-    for p in prizes:
-        items.append({"ts": str(p["ts"]), "kind": "research", "icon": "🥕", "tone": "a",
-                      "title": f"{int(p['points']):+d} carrot points: {names.get(p.get('strategy_id'), 'a strategy')}",
-                      "detail": p.get("reason")})
-    for r in book.strategies(include_declined=True):
-        for i, v in enumerate(r.get("versions") or [], start=1):
-            if v.get("ts") and _t(v["ts"]) >= since:
-                who = {"claude": "Claude", "starter": "Starter"}.get(v.get("by"), "You")
-                items.append({"ts": v["ts"], "kind": "change", "icon": "⚙", "tone": "ac",
-                              "title": f"{who} {'added' if i == 1 else 'changed'} {r['name']}",
-                              "detail": v.get("note") or ""})
     for h in (store.get_state("settings") or {}).get("history", []):
         if _t(h["ts"]) >= since:
             items.append({"ts": h["ts"], "kind": "change", "icon": "⚙", "tone": "ac", "title": "You changed settings",
@@ -185,21 +108,21 @@ def activity(store, book, s, days=1):
     items.sort(key=lambda i: _t(i["ts"]), reverse=True)
     trades = [i for i in items if i["kind"] == "trade"]
     return {"items": items[:300], "summary": {"trades": len(trades), "blocked": sum(i["title"].startswith("Blocked") for i in items),
-                                              "carrots": sum(int(p["points"]) for p in prizes),
-                                              "failed_runs": sum(i["title"] == "A bot run failed" for i in items)}}
+                                              "failed_runs": sum(i["title"].endswith("(problem)") for i in items)}}
 
 
-def claude_page(store, s, broker=None, crypto=None):
+def claude_page(store, s, broker=None):
     """Everything the Claude page shows: its plan, decisions with reasons, lessons, positions and what it costs."""
     from ..agent.trader import et_day_start, proposals, spent_today
 
     day = et_day_start()
     journal = store.recent("agent_journal", limit=300)
     plans = [j for j in journal if j.get("kind") == "plan" and (j.get("desk") or "stocks") == "stocks"]
-    runs = [r for r in store.recent("agent_runs", limit=120) if r.get("kind") != "chat"][:60]
+    runs = [r for r in store.recent("agent_runs", limit=120)
+            if r.get("kind") != "chat" and (r.get("desk") or "stocks") == "stocks"][:60]  # the crypto desk is parked
     month = day.replace(day=1)
     trades = [dict(_order_row(o, s), details=o.get("details")) for o in store.recent("orders", "submitted_at", limit=300)
-              if o.get("bot") in ("claude", "claude-crypto")][:40]
+              if o.get("bot") == "claude"][:40]
     state = store.get_state("claude")
     mine = state.get("positions", {})
     positions = []
@@ -227,7 +150,7 @@ def claude_page(store, s, broker=None, crypto=None):
         "lessons": [j for j in journal if j.get("kind") == "lesson"][:30],
         "runs": [{**{k: r.get(k) for k in ("id", "ts", "kind", "status", "summary", "actions", "cost", "tool_calls")},
                   "desk": r.get("desk") or "stocks"} for r in runs],
-        "crypto": _crypto_desk(store, s, crypto),
+        "scoreboard": _scoreboard(store),
         "research": _factory(store, s),
         "paper": _paper_desk(store, s),
         "limit_proposals": _limit_proposals(store),
@@ -235,35 +158,17 @@ def claude_page(store, s, broker=None, crypto=None):
         "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
-        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend + (s.crypto_daily_spend if s.crypto_on else 0),
-                  "stocks": spent_today(store, "stocks"), "crypto": spent_today(store, "crypto"),
+        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend,
                   "month": round(sum(float(r.get("cost") or 0) for r in store.recent("agent_runs", since=month, limit=5000)), 2)},
     }
 
 
-def _crypto_desk(store, s, crypto):
-    from ..agent.crypto_desk import CryptoTrader, utc_day_start
-    from ..agent.trader import spent_today
+def _scoreboard(store):
+    """The Claude desk's 3-month test against SPY (mackie/scoreboard.py), or None before its first nightly run."""
+    from ..scoreboard import STATE
 
-    state = store.get_state(CryptoTrader.STATE)
-    out = {"on": s.crypto_on, "configured": crypto is not None, "simulated": s.crypto_simulated, "every_minutes": s.crypto_every_minutes,
-           "spend": {"today": spent_today(store, "crypto"), "cap": s.crypto_daily_spend},
-           "plan": next((j for j in store.recent("agent_journal", since=utc_day_start(), limit=100)
-                         if j.get("desk") == "crypto" and j.get("kind") == "plan"), None),
-           "account": None, "positions": []}
-    if crypto is not None:
-        try:
-            a = crypto.account()
-            out["account"] = {"equity": a["equity"], "today_pct": 100 * (a["equity"] / a["last_equity"] - 1)
-                              if a.get("last_equity") else None}
-            mine = state.get("positions", {})
-            out["positions"] = [{"symbol": sym, "qty": p["qty"], "price": p["current_price"], "pl": p["unrealized_pl"],
-                                 "value": p["market_value"], "stop": mine.get(sym, {}).get("stop"),
-                                 "target": mine.get(sym, {}).get("target"), "reason": mine.get(sym, {}).get("reason")}
-                                for sym, p in crypto.positions().items()]
-        except Exception as e:
-            out["error"] = str(e)[:200]
-    return out
+    sb = store.get_state(STATE) or {}
+    return sb if sb.get("start") else None
 
 
 def _thin(points, keep=120):
@@ -334,66 +239,6 @@ def _factory(store, s):
             "near_misses": len(near_misses(trials, 10_000)), "improved_versions": sum(1 for t in trials if t.get("parent_id")),
             "improvements": sorted(better, key=lambda b: b["after"] - b["before"], reverse=True)[:5],
             "promoted": [{"name": t["name"], "ts": t.get("ts")} for t in trials if t.get("status") == "promoted"][:10]}
-
-
-def chat_items(messages, names):
-    """The lab chat as the website shows it: your words, Claude's replies, and a card for each thing Claude did."""
-    items, calls = [], {}
-    for m in messages:
-        blocks = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
-        for b in blocks:
-            kind = b.get("type")
-            if kind == "text" and b.get("text"):
-                if m["role"] == "user" and b["text"].startswith("<context>"):
-                    continue
-                items.append({"role": "me" if m["role"] == "user" else "claude", "text": b["text"]})
-            elif kind == "tool_use":
-                calls[b["id"]] = b
-            elif kind == "tool_result":
-                use = calls.get(b.get("tool_use_id"))
-                if not use:
-                    continue
-                try:
-                    out = json.loads(b.get("content") or "{}")
-                except (TypeError, ValueError):
-                    out = {}
-                card = _card(use["name"], use.get("input") or {}, out, names, b.get("is_error"))
-                if card:
-                    items.append({"role": "event", **card})
-    return items
-
-
-def _card(name, args, out, names, failed):
-    strategy = args.get("strategy") or {}
-    if failed or "error" in out:
-        return {"kind": "error", "title": f"{name.replace('_', ' ')} didn't work", "detail": out.get("error", "")}
-    if name == "run_backtest":
-        p = out.get("practice") or {}
-        return {"kind": "backtest", "title": f"Tested {strategy.get('name', 'a strategy')}",
-                "detail": f"{', '.join(strategy.get('markets', []))} from {out.get('period', ['?'])[0]}",
-                "stats": {"sharpe": p.get("sharpe"), "growth": p.get("growth"), "win_rate": p.get("win_rate"),
-                          "trades": p.get("trades"), "buy_hold_sharpe": (out.get("practice_buy_hold") or {}).get("sharpe"),
-                          "score": out.get("score")}}
-    if name == "save_strategy":
-        new = args.get("strategy_id") is None
-        return {"kind": "saved", "title": f"{'Accepted' if new else 'Saved a new version of'} {strategy.get('name')}",
-                "detail": args.get("reasoning") if new else args.get("note"), "strategy_id": out.get("strategy_id"),
-                "score": out.get("practice_score"), "carrots": out.get("carrot_points")}
-    if name == "decline_suggestion":
-        return {"kind": "declined", "title": "Declined your idea", "detail": args.get("reason"),
-                "suggestion": args.get("suggestion")}
-    if name == "take_exam":
-        if out.get("already_examined"):
-            return None
-        return {"kind": "exam", "title": f"Exam {'passed' if out.get('passed') else 'failed'}: "
-                                         f"{names.get(args.get('strategy_id'), 'strategy')}",
-                "detail": out.get("verdict"), "passed": out.get("passed"), "carrots": out.get("points"),
-                "strategy_id": args.get("strategy_id"),
-                "stats": {"sharpe": out.get("exam_sharpe"), "buy_hold_sharpe": out.get("exam_buy_hold_sharpe"),
-                          "trades": out.get("exam_trades")}}
-    if name == "record_lesson":
-        return {"kind": "lesson", "title": "Lesson noted", "detail": args.get("lesson")}
-    return None
 
 
 # Research: every strategy tested, for browsing (the website's Research page)

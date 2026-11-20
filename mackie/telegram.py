@@ -14,7 +14,8 @@ import urllib.request
 API = "https://api.telegram.org"
 HELP = ("Talk to me like a trading partner: ask what I'm doing, suggest a strategy, or tell me to stay out of "
         "something.\n\n/status: account, positions and today's activity\n/report: the latest daily report\n/pipeline: how many strategies are at each stage\n/pause: stop new trades\n"
-        "/resume: allow new trades again\n/check: look at the market now\n/new: start a fresh conversation")
+        "/resume: allow new trades again\n/check: look at the market now\n/idea <text>: a strategy idea for tonight's "
+        "research\n/new: start a fresh conversation")
 
 
 def _token():
@@ -104,6 +105,13 @@ class Bot:
                                    f"optimised, {p['passed_research']} passed every test.\nPaper desk: {p['on_paper']} "
                                    f"running, {p['awaiting']} waiting for your decision, {p['graduated']} approved, "
                                    f"{p['retired']} retired.")
+        if text == "/idea" or text.startswith("/idea "):
+            from .research.ideas import add
+
+            idea = add(self.store, text[len("/idea"):])
+            return self.reply(cid, f"Saved idea {idea['id']}. Tonight's research batch asks Claude to design testable "
+                                   "strategies from it; they go through the same tests as every other strategy."
+                              if idea else "Write the idea after the command, e.g. /idea buy gold when the dollar falls")
         if text == "/new":
             from .agent.desk import Desk
 
@@ -166,16 +174,11 @@ class Bot:
             lines.append(f"{s}: {'short' if p['qty'] < 0 else 'long'} {abs(p['qty']):g}, {p['unrealized_pl']:+,.0f}")
         if not pos:
             lines.append("No open positions.")
-        if live.crypto_on:
-            try:
-                from .crypto import make_crypto
+        from .scoreboard import line as scoreboard_line
 
-                cb = make_crypto(self.s, self.store)
-                ca, cpos = cb.account(), cb.positions()
-                held = ", ".join(f"{sym} {p['unrealized_pl']:+,.0f}" for sym, p in cpos.items()) or "nothing open"
-                lines.append(f"\nCrypto desk{' (simulated paper)' if live.crypto_simulated else ''} ${ca['equity']:,.0f}: {held}")
-            except Exception as e:
-                lines.append(f"\nCrypto desk: couldn't read the account ({type(e).__name__})")
+        board = scoreboard_line(self.store)
+        if board:
+            lines.append(board)
         last_batch = (self.store.get_state("research_factory") or {}).get("last")
         if last_batch:
             lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']}")

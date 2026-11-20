@@ -1,4 +1,4 @@
-"""The crypto desk and the research factory, without real APIs."""
+"""The crypto desk (parked: its code is still tested) and the research factory, without real APIs."""
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -16,7 +16,7 @@ from mackie.store import MemoryStore
 
 def settings(**kw):
     return Settings(alpaca_key="k", alpaca_secret="s", anthropic_key="a", supabase_url=None, supabase_key=None,
-                    crypto_key="ck", crypto_secret="cs", **kw)
+                    crypto_key="ck", crypto_secret="cs", **{"crypto_enabled": True, **kw})
 
 
 class FakeCrypto:
@@ -180,39 +180,36 @@ def test_promoted_strategies_join_the_playbook():
     assert "momentum (lookback 252)" in book[0]["rules"] and "Rebalance monthly" in book[0]["rules"]
 
 
-def test_claude_page_settings_and_worker_know_the_desks(monkeypatch):
+def test_parked_crypto_desk_is_off_by_default_and_out_of_the_app_and_worker(monkeypatch):
     from fakes import FakeBroker
     from fastapi.testclient import TestClient
 
     from mackie import worker
     from mackie.web.api import create_app
 
+    assert not Settings(alpaca_key="k", alpaca_secret="s", anthropic_key="a").crypto_on  # off unless CRYPTO_DESK=true
     monkeypatch.setenv("DASHBOARD_PASSWORD", "")
     monkeypatch.setenv("RUN_WORKER", "false")
-    store, crypto = MemoryStore(verbose=False), FakeCrypto()
-    crypto.held["ETH/USD"] = 2.0
-    store.set_state("claude_crypto", {"positions": {"ETH/USD": {"stop": 2_700.0, "target": 3_600.0, "reason": "trend"}}})
+    store = MemoryStore(verbose=False)
     store.set_state(factory.STATE, {"last": {"ts": crypto_desk.now().isoformat(), "tested": 97, "promoted": 1, "cost": 0.4}})
-    client = TestClient(create_app(settings(), store, FakeBroker(), crypto=crypto))
+    store.insert("agent_runs", {"ts": crypto_desk.now(), "kind": "check", "desk": "crypto", "status": "ok", "summary": "x"})
+    client = TestClient(create_app(settings(), store, FakeBroker()))
     c = client.get("/api/claude").json()
-    assert c["crypto"]["on"] and c["crypto"]["account"]["equity"] == 100_000
-    assert c["crypto"]["positions"][0]["stop"] == 2_700.0 and c["research"]["last"]["tested"] == 97
-    s = client.put("/api/settings", json={"crypto_enabled": False, "research_per_day": 150}).json()
-    assert s["values"]["crypto_enabled"] is False and s["values"]["research_per_day"] == 150
-    assert "Crypto desk: on to off" in s["history"][-1]["changes"] and s["connections"]["crypto"]["ok"]
+    assert "crypto" not in c and c["research"]["last"]["tested"] == 97 and c["runs"] == []
+    s = client.get("/api/settings").json()
+    assert "crypto_enabled" not in s["values"] and "crypto" not in s["connections"]
+    assert client.put("/api/settings", json={"crypto_enabled": True}).status_code == 422
+    s = client.put("/api/settings", json={"research_per_day": 150}).json()
+    assert s["values"]["research_per_day"] == 150
     assert client.put("/api/settings", json={"research_per_day": 5000}).status_code == 422
 
-    # The worker skips the crypto desk while it's switched off, and runs it once it's back on
-    monkeypatch.setattr(worker, "tick", lambda *a: {})
+    # The worker never runs the crypto desk, even with it switched on
     called = []
-    monkeypatch.setattr(crypto_desk, "run_due", lambda s, b, st: called.append(b) or {"kind": None, "closed": []})
+    monkeypatch.setattr(crypto_desk, "run_due", lambda *a, **k: called.append(a) or {"kind": None, "closed": []})
     monkeypatch.setattr(factory, "collect", lambda *a, **k: None)
     state = {"last_nightly": datetime.now(timezone.utc).date().isoformat()}
-    worker.step(settings(), FakeBroker(), store, None, state, crypto=crypto)
+    worker.step(settings(), FakeBroker(), store, state)
     assert called == []
-    client.put("/api/settings", json={"crypto_enabled": True})
-    worker.step(settings(), FakeBroker(), store, None, state, crypto=crypto)
-    assert called == [crypto]
 
 
 def stored(name, lookback):
@@ -281,35 +278,34 @@ def test_failed_strategies_are_kept_and_near_misses_get_optimised(monkeypatch):
     assert page["improved_versions"] == 3 and page["near_misses"] >= 0
 
 
-def test_daily_report_covers_both_desks_once_a_day(monkeypatch):
-    from mackie import report
+def test_daily_report_covers_the_stocks_desk_once_a_day(monkeypatch):
+    from mackie import report, scoreboard
 
     sent = []
     monkeypatch.setattr("mackie.notify.notify", lambda title, msg, **kw: sent.append((title, kw.get("detail"))))
-    store, crypto = MemoryStore(verbose=False), FakeCrypto()
+    store = MemoryStore(verbose=False)
     t = crypto_desk.now()
     store.insert("equity_snapshots", {"ts": t - timedelta(hours=25), "equity": 100_000, "spy_price": 500.0})
     store.insert("equity_snapshots", {"ts": t - timedelta(minutes=5), "equity": 101_000, "spy_price": 505.0})
+    store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude", "symbol": "NVDA",
+                            "side": "buy", "reason": "pullback"})
     store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude-crypto", "symbol": "ETH/USD",
                             "side": "buy", "reason": "range breakout"})
     store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude", "symbol": "TSLA",
                             "side": "buy", "status": "rejected_by_risk"})
     store.insert("agent_journal", {"ts": t - timedelta(hours=10), "kind": "review", "desk": "stocks",
                                    "text": "Good day: NVDA pullback worked."})
-    store.insert("agent_runs", {"ts": t - timedelta(hours=1), "kind": "check", "desk": "crypto", "cost": 0.5})
+    store.insert("agent_runs", {"ts": t - timedelta(hours=1), "kind": "check", "desk": "stocks", "cost": 0.5})
     store.set_state(factory.STATE, {"last": {"ts": t.isoformat(), "tested": 97, "improved": 12, "cost": 0.4}})
+    store.set_state(scoreboard.STATE, {"start": "2026-11-21", "end": "2027-02-21", "start_equity": 100_000,
+                                       "start_spy": 500.0, "growth": 0.03, "spy_growth": 0.01, "days_left": 80})
 
-    text = report.send_due(store, settings(), crypto, hour=0)
-    assert "Stocks desk: $101,000, +1.00% in the last day (SPY +1.00%)" in text
-    assert "Crypto desk: $100,000, the change is tracked from the next report" in text
-    assert "Trades (1):\n- crypto: buy ETH/USD (range breakout)" in text and "TSLA" not in text
+    text = report.send_due(store, settings(), hour=0)
+    assert "Stocks desk: $101,000, +1.00% in the last day (SPY +1.00%)" in text and "Crypto" not in text
+    assert "Claude desk test: +3.0% vs SPY +1.0% since 2026-11-21, 80 days left (ends 2027-02-21)" in text
+    assert "Trades (1):\n- buy NVDA (pullback)" in text and "TSLA" not in text and "ETH" not in text
     assert "Stocks review: Good day" in text and "97 strategies tested, 12 of them improved" in text
-    assert "Claude spend: $0.90 (stocks $0.00, crypto $0.50, research $0.40)" in text
+    assert "Claude spend: $0.90 (stocks $0.50, research $0.40)" in text
     assert sent and sent[0][0].startswith("Daily report") and "Stocks desk" in sent[0][1]
-    assert report.send_due(store, settings(), crypto, hour=0) is None  # once a day
+    assert report.send_due(store, settings(), hour=0) is None  # once a day
     assert store.recent("agent_journal")[0]["kind"] == "report"
-
-    crypto.acct["equity"] = 102_000.0
-    crypto.prices["BTC/USD"] = 63_000.0
-    text, _ = report.build(store, settings(), crypto)
-    assert "Crypto desk: $102,000, +2.00% since the last report (BTC +5.00%)" in text

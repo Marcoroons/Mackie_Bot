@@ -32,9 +32,9 @@ Your job here:
   text, so keep what still applies).
 - If he wants you to act now, use run_check_now: it runs a full check with the trading tools.
 
-There are two desks: stocks (US stocks and ETFs, market hours) and crypto (its own account, around the clock,
-long only). Save each strategy to the desk that will run it. You don't place trades from this chat. The code's safety net (position cap, loss per trade, total invested, daily
-trade limit, daily loss and drawdown stops) applies to every trade and you can't change it. If marco asks for a
+Your desk trades US stocks and ETFs in market hours (the crypto desk is parked). You don't place trades from this
+chat. The code's safety net (position cap, loss per trade, total invested, daily trade limit, daily loss and drawdown
+stops) applies to every trade and you can't change it. If marco asks for a
 limit change, or you think one is wrong, use propose_limit_change: he gets Approve / Decline buttons.
 
 Write like a person in a chat: short, plain English, no headings. A few sentences unless he asks for detail."""
@@ -52,7 +52,6 @@ TOOLS = [
      "Active strategies are traded at every check.",
      "input_schema": {"type": "object", "properties": {
          "id": {"type": "integer", "description": "Only to update an existing strategy."},
-         "desk": {"type": "string", "enum": ["stocks", "crypto"], "description": "Which desk runs it."},
          "name": {"type": "string"},
          "rules": {"type": "string", "description": "Setup, entry, size, stop, target or exit, and when it's off."},
          "symbols": {"type": "array", "items": {"type": "string"}, "description": "Empty means any."},
