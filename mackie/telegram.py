@@ -179,6 +179,14 @@ class Bot:
         board = scoreboard_line(self.store)
         if board:
             lines.append(board)
+        from .executor import money_line, sleeve_symbols
+
+        money = money_line(self.store)
+        if money:
+            lines.append(money)
+        sleeve = sleeve_symbols(self.store)
+        if sleeve:
+            lines.append("Approved strategies hold: " + ", ".join(sorted(sleeve)))
         last_batch = (self.store.get_state("research_factory") or {}).get("last")
         if last_batch:
             lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']}")

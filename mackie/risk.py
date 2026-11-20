@@ -62,18 +62,24 @@ class AgentGuard:
     MIN_PRICE = 5.0
     STOP_RANGE = (0.005, 0.10)
 
-    def __init__(self, settings, account, positions, peak_equity=None, trades_today=0, off_limits=(), max_exposure=None):
+    def __init__(self, settings, account, positions, peak_equity=None, trades_today=0, off_limits=(), max_exposure=None,
+                 share=1.0):
         self.s = settings
         self.max_exposure = settings.max_exposure if max_exposure is None else max_exposure  # lower while stressed
         self.account = account
-        self.positions = positions
+        self.positions = positions  # the desk's own positions (the strategy sleeve's shares taken out)
         self.trades_today = trades_today
-        self.off_limits = set(off_limits)  # symbols Claude may not trade (none since the code bots were removed)
+        self.off_limits = set(off_limits)  # symbols Claude may not trade: those the strategy sleeve holds
+        self.share = share  # the desk's share of the account; approved strategies trade the rest (mackie/executor.py)
         self.risk = RiskManager(settings, account, peak_equity)
 
     @property
     def budget(self):
-        return self.account["equity"] * self.s.claude_share
+        return self.account["equity"] * self.share * self.s.claude_share
+
+    @property
+    def max_invested(self):
+        return self.account["equity"] * self.share * self.max_exposure
 
     @property
     def invested(self):
@@ -86,7 +92,10 @@ class AgentGuard:
             "your_budget": round(self.budget, 2),
             "max_in_one_position": round(eq * self.s.max_position_pct, 2),
             "max_loss_per_trade_at_stop": round(self.budget * self.s.risk_per_trade, 2),
-            "max_total_invested": round(eq * self.max_exposure, 2),
+            "max_total_invested": round(self.max_invested, 2),
+            **({"share_of_account_for_you": f"{self.share:.0%} (approved strategies trade the rest; symbols they "
+                                            f"hold are off limits: {', '.join(sorted(self.off_limits)) or 'none'})"}
+               if self.share < 1 or self.off_limits else {}),
             **({"total_invested_cut_for_market_stress": f"{self.max_exposure / self.s.max_exposure:.0%} of the usual cap"}
                if self.max_exposure < self.s.max_exposure else {}),
             "invested_now": round(self.invested, 2),
@@ -106,7 +115,7 @@ class AgentGuard:
         if self.trades_today >= self.s.max_trades_per_day:
             return False, f"already made {self.trades_today} trades today (limit {self.s.max_trades_per_day})", 0
         if symbol in self.off_limits:
-            return False, f"{symbol} is off limits", 0
+            return False, f"{symbol} is off limits (the approved strategies hold it)", 0
         if symbol in self.positions:
             return False, f"already holding {symbol}; close it first to change it", 0
         if direction not in ("long", "short"):
@@ -124,7 +133,7 @@ class AgentGuard:
         caps = {"the one-position cap": eq * self.s.max_position_pct,
                 "the loss-per-trade cap": self.budget * self.s.risk_per_trade / stop_pct,
                 "your budget": self.budget - self.invested,
-                "the total-invested cap": eq * self.max_exposure - self.invested,
+                "the total-invested cap": self.max_invested - self.invested,
                 "buying power": self.account["buying_power"]}
         allowed = min(caps.values())
         qty = math.floor(min(dollars, allowed) / price)

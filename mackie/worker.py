@@ -11,6 +11,9 @@
   sends the research factory's batch of RESEARCH_PER_DAY strategies, with marco's waiting ideas
   (mackie/research/ideas.py). When the batch is done (usually within the hour) the worker backtests every strategy
   in it (mackie/research/factory.py).
+- Once a day, at the first check after the open: approved swing strategies rebalance the strategy sleeve
+  (mackie/executor.py), with each one's share from the nightly allocation (mackie/allocator.py).
+- Health (mackie/health.py): a job that fails twice in a row sends one Telegram alert, and one when it recovers.
 - Once a day (after REPORT_HOUR_UTC, default 12): the daily report on Telegram and the Claude page (mackie/report.py).
 - Every loop writes a heartbeat, so GitHub's scheduled research run stands down while the worker is alive.
 
@@ -63,17 +66,28 @@ def snapshot(broker, store):
     ts = now()
     store.insert("equity_snapshots", {"ts": ts, **account, "spy_price": spy})
     claude = (store.get_state("claude") or {}).get("positions", {})
+    from .executor import mark_from_positions, sleeve_symbols
+
+    sleeve = sleeve_symbols(store)
     for symbol, p in positions.items():
-        store.insert("position_snapshots", {"ts": ts, "bot": "claude" if symbol in claude else "other",
-                                            "symbol": symbol, **p})
+        bot = "claude" if symbol in claude else "strategies" if symbol in sleeve else "other"
+        store.insert("position_snapshots", {"ts": ts, "bot": bot, "symbol": symbol, **p})
+    try:  # the strategy sleeve's value, kept current for the home page's split
+        mark_from_positions(store, positions, ts)
+    except Exception:
+        print(f"strategy sleeve mark failed\n{traceback.format_exc(limit=3)}")
 
 
 def nightly(settings, store, broker=None):
+    from .health import record
+
+    price_error = None
     try:
         close = _closes()
     except Exception:
         close = None
-        print(f"price history failed\n{traceback.format_exc(limit=3)}")
+        price_error = traceback.format_exc(limit=3)
+        print(f"price history failed\n{price_error}")
     from .paper import day_markets, update
 
     days = None
@@ -92,8 +106,17 @@ def nightly(settings, store, broker=None):
             print(f"market gauge failed\n{traceback.format_exc(limit=3)}")
     try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
         update(store, settings, close, days=days)
+        record(store, "paper", close is not None, f"price history failed: {price_error}" if close is None else None)
     except Exception:
+        record(store, "paper", False, traceback.format_exc(limit=3))
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+    if close is not None:
+        try:  # each approved strategy's share of the strategy sleeve, for tomorrow's rebalance (mackie/allocator.py)
+            from .allocator import update as allocate
+
+            allocate(store, close)
+        except Exception:
+            print(f"allocation failed\n{traceback.format_exc(limit=3)}")
     if close is not None:
         try:  # once: re-score every swing trial with Sharpe measured above cash (mackie/research/recheck.py)
             from .research.recheck import run as recheck
@@ -125,7 +148,9 @@ def nightly(settings, store, broker=None):
             from .research.factory import submit
 
             submit(store, settings)
+            record(store, "research_submit", True)
         except Exception:
+            record(store, "research_submit", False, traceback.format_exc(limit=3))
             print(f"research batch failed\n{traceback.format_exc(limit=3)}")
 
 
@@ -146,6 +171,21 @@ def step(settings, broker, store, state, clock=None):
         except Exception:
             print(f"account snapshot failed\n{traceback.format_exc(limit=3)}")
     live = settings.with_overrides(store)
+    from .health import record
+
+    if is_open:
+        try:  # approved swing strategies: the day's rebalance at the first step after the open (mackie/executor.py)
+            from .executor import run_due as execute
+
+            result = execute(live, broker, store, _closes, t, is_open=True)
+            if result is not None and not result.get("idle"):
+                record(store, "executor", True)
+                print(f"{t:%H:%M:%S} executor: {len(result.get('orders', []))} orders, "
+                      f"skipped {len(result.get('skipped', []))}")
+                ran.append("executor")
+        except Exception:
+            record(store, "executor", False, traceback.format_exc(limit=3))
+            print(f"executor failed\n{traceback.format_exc(limit=5)}")
     if live.claude_share > 0:
         try:
             from .agent.trader import run_due
@@ -155,7 +195,10 @@ def step(settings, broker, store, state, clock=None):
                 print(f"{t:%H:%M:%S} claude: {result.get('kind')} {result.get('status', '')} "
                       f"closed={result.get('closed')} {str(result.get('summary', ''))[:200]}")
                 ran.append(f"claude:{result.get('kind')}")
+            if result.get("kind"):
+                record(store, "claude", result.get("status") != "error", result.get("summary"))
         except Exception:
+            record(store, "claude", False, traceback.format_exc(limit=5))
             print(f"claude run failed\n{traceback.format_exc(limit=5)}")
     if settings.anthropic_key:
         try:
@@ -163,7 +206,9 @@ def step(settings, broker, store, state, clock=None):
 
             if collect(store, live, _closes, load_days=_minute_days(live)) is not None:
                 ran.append("research")
+            record(store, "research_collect", True)
         except Exception:
+            record(store, "research_collect", False, traceback.format_exc(limit=3))
             print(f"research collect failed\n{traceback.format_exc(limit=3)}")
     try:
         from .report import send_due

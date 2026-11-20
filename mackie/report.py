@@ -49,6 +49,11 @@ def build(store, settings):
     board = scoreboard_line(store)
     if board:
         lines.append(board)
+    from .executor import money_line
+
+    money = money_line(store)
+    if money:
+        lines.append(money)
 
     orders = [o for o in store.recent("orders", ts_col="submitted_at", since=since, limit=500)
               if o.get("bot") == "claude" and o.get("status") != "rejected_by_risk"]
