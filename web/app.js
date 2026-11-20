@@ -242,7 +242,7 @@ const mcText = m => m ? `Reshuffling its backtest over ${m.days} days: usually $
 function paperCard(p) {
   const f = p.pipeline;
   const rows = p.strategies.map(x => `<div class="version" style="flex-direction:column;gap:6px" data-paper="${x.id}">
-      <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(x.name)}</b><span class="pill ${PAPER_PILL[x.status][0]}">${PAPER_PILL[x.status][1]}</span></div>
+      <div style="display:flex;gap:8px;align-items:center;width:100%"><b class="wrap" style="flex:1;min-width:0">${esc(x.name.replace(/_/g, " "))}</b><span class="pill ${PAPER_PILL[x.status][0]}">${PAPER_PILL[x.status][1]}</span></div>
       <div class="desc">${x.kind === "day" ? "Day trade" : "Swing"} · month ${x.months} of ${x.months_needed} · ${x.trades} of ${x.trades_needed} trades · ${ppct(x.growth)} on paper${x.band ? ` (backtest expected ${ppct(x.band.low)} to ${ppct(x.band.high)}, ${x.in_range ? "inside" : "outside"} that range)` : ""}</div>
       ${x.equity && x.equity.length > 1 ? `<div>${chart([{points: x.spy_equity, color: "var(--slate)", dashed: true}, {points: alignTo(x.equity, x.fan_low), color: "var(--line)", dashed: true}, {points: alignTo(x.equity, x.fan_high), color: "var(--line)", dashed: true}, {points: x.equity, color: "var(--accent)"}], {height: 90})}
         <div class="hint">$100k on paper: ${money(x.equity.at(-1)[1])}${x.spy_growth != null ? ` · SPY over the same days ${ppct(x.spy_growth)} (dashed)` : ""}${x.sharpe != null ? ` · Sharpe ${num(x.sharpe)}` : ""}${x.trial_id ? ` · <a href="#research" data-research-open="${x.trial_id}">research scores</a>` : ""}</div>${x.monte_carlo ? `<div class="hint">${esc(mcText(x.monte_carlo))}. Light dashed lines: the usual range.</div>` : ""}</div>` : ""}
@@ -302,7 +302,7 @@ const deskLog = msgs => msgs.length ? msgs.map(m => m.role === "user" ? `<div cl
   : `<div class="empty">Talk to Claude like a trading partner: suggest a strategy, ask what it's doing, or tell it to stay out of something. Strategies you agree on go in the playbook and run at every check.</div>`;
 const STATUS_PILL = {active: ["g", "Running"], paused: ["a", "Paused"], retired: ["m", "Retired"]};
 const playHtml = s => `<div class="version" style="flex-direction:column;gap:6px" data-play="${s.id}">
-    <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1">${esc(s.name)}</b><span class="pill ${STATUS_PILL[s.status][0]}">${STATUS_PILL[s.status][1]}</span></div>
+    <div style="display:flex;gap:8px;align-items:center;width:100%"><b class="wrap" style="flex:1;min-width:0">${esc(s.name.replace(/_/g, " "))}</b><span class="pill ${STATUS_PILL[s.status][0]}">${STATUS_PILL[s.status][1]}</span></div>
     <div class="desc">${esc(s.rules)}</div>
     <div class="hint">${s.desk === "crypto" ? "Crypto desk · " : ""}${s.source === "research" ? "From research · " : ""}${esc(cap(s.hold))} trades${s.symbols?.length ? ` · ${esc(s.symbols.join(", "))}` : ""} · ${esc(s.why)}</div>
     <div style="display:flex;gap:8px">${s.status === "active" ? `<button class="btn" data-play-status="paused">Pause</button>` : `<button class="btn" data-play-status="active">Run it</button>`}
