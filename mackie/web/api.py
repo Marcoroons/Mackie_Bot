@@ -196,7 +196,9 @@ def create_app(settings=None, store=None, broker=None, data=None, coach_client=N
                          "explain": ENTRIES[spec.entry].explain, "describe": spec.describe(), "markets": spec.markets,
                          "version": version, "best_score": r.get("best_score"), "last_result": r.get("last_result"),
                          "exam": exam if exam.get("version") == version else None})
-        return {"bots": bots_overview(store, live), "daytrade": rows}
+        from .views import paper_cards
+
+        return {"bots": bots_overview(store, live), "daytrade": rows, "paper": paper_cards(store, live)}
 
     @app.get("/api/strategies/{strategy_id}", dependencies=guard)
     def strategy(strategy_id: int):

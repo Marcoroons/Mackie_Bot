@@ -171,3 +171,7 @@ sql/schema.sql     Supabase tables
 notebooks/         the original strategy lab notebook
 tests/             tests using a fake broker
 ```
+
+**Sharpe above cash (2026-11-21).** Research Sharpe ratios (and SPY's, and the Monte Carlo reshuffles) are measured on the return above short-term Treasuries (SHY). Before, a strategy that left most of its money idle earned the Treasury rate with almost no swing and looked skilful. On the first night after this change the worker re-scores every swing trial once (`mackie/research/recheck.py`) and retires paper strategies that no longer beat SPY, with one message listing them.
+
+**Strategies page.** Lists every strategy on the paper desk, explained rule by rule (`mackie/research/explain.py`): each market by name, when it buys, when it sells, how much it puts in, where idle money waits, how often it trades, and a warning when it mostly sits in cash. The Lab's day trades and the old bots are under their own tabs.

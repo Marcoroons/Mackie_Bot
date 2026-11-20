@@ -162,3 +162,15 @@ def test_research_rule_checks(setup):
     client, store, _ = setup
     r = client.get("/api/research/checks").json()
     assert r["funnel"]["all"]["swing"]["total"] == 0 and r["calibration"] is None and r["shadows"]["running"] == 0
+
+
+def test_strategies_page_lists_paper_strategies_in_plain_words(setup):
+    from mackie import paper
+    from test_explain import LOWBETA
+
+    client, store, _ = setup
+    store.insert("research_trials", {"name": "lowbeta_breakout", "recipe": LOWBETA, "status": "promoted",
+                                     "validation": {"sharpe": 0.9, "spy_sharpe": 0.7}})
+    paper.add(store, store.rows("research_trials")[-1])
+    [p] = client.get("/api/strategies").json()["paper"]
+    assert p["title"] == "lowbeta breakout" and p["plain"]["markets"][0]["ticker"] == "SPY" and p["research"]["sharpe"] == 0.9

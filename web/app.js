@@ -10,7 +10,7 @@ const tone = v => v == null ? "" : v < 0 ? "r" : "g";
 const info = tip => `<span class="info" data-tip="${esc(tip)}">i</span>`;
 
 let catalog = null;
-const state = {period: "1M", sfilter: "All", sel: null, strategies: null, labKey: "coach", busy: false, adays: 1, afilter: "All", rkind: "all", rstatus: "all", rsort: "validation", rsel: null, rshown: 50};
+const state = {period: "1M", sfilter: "Research", sel: null, strategies: null, labKey: "coach", busy: false, adays: 1, afilter: "All", rkind: "all", rstatus: "all", rsort: "validation", rsel: null, rshown: 50};
 
 // API
 
@@ -153,21 +153,22 @@ async function loadStrategies() { state.strategies = await api("/strategies"); r
 async function renderStrategies() {
   if (!catalog) catalog = await api("/catalog");
   const s = await loadStrategies();
-  if (!state.sel) state.sel = s.daytrade[0] ? {kind: "day", id: s.daytrade[0].id} : {kind: "bot", key: "intraday"};
+  if (!state.sel) state.sel = s.paper[0] ? {kind: "paper", id: s.paper[0].id} : s.daytrade[0] ? {kind: "day", id: s.daytrade[0].id} : {kind: "bot", key: "intraday"};
   drawStrategies();
 }
 
+const P_PILL = {paper: ["m", "On paper"], awaiting: ["a", "Ready for you"], graduated: ["g", "Approved"], retired: ["r", "Retired"], declined: ["r", "Declined"]};
 function drawStrategies() {
   const s = state.strategies, f = state.sfilter;
-  const counts = {All: s.bots.length + s.daytrade.length, "Live bots": s.bots.length, "Day trading": s.daytrade.length};
+  const counts = {Research: s.paper.length, "Lab day trades": s.daytrade.length, "Old bots": s.bots.length};
   $("#sfilters").innerHTML = Object.entries(counts).map(([c, n]) => `<button class="chip ${c === f ? "on" : ""}" data-f="${c}">${c} ${n}</button>`).join("");
   const isSel = (kind, id) => state.sel && state.sel.kind === kind && (state.sel.id === id || state.sel.key === id);
-  const botCards = f === "Day trading" ? "" : s.bots.map(b => `<div class="card scard ${isSel("bot", b.key) ? "sel" : ""}" data-bot="${b.key}">
+  const botCards = f !== "Old bots" ? "" : s.bots.map(b => `<div class="card scard ${isSel("bot", b.key) ? "sel" : ""}" data-bot="${b.key}">
       <div style="display:flex;align-items:center;gap:8px"><span class="name" style="font-size:16px;font-weight:700">${esc(b.name)}</span>${info(b.what)}<span class="grow"></span><span class="pill m">Live bot</span>${statusPill(b.status)}</div>
       <div class="desc" style="margin:0">${esc(b.desc)}</div>
       <div class="metrics"><div><div class="k">Open profit ${info("Profit or loss on what this bot holds right now, not yet sold.")}</div><div class="v ${tone(b.open_pl)}">${b.positions ? money(b.open_pl) : "-"}</div></div>
         <div><div class="k">Positions</div><div class="v">${b.positions}</div></div><div><div class="k">Share of account ${info("Most of the account this bot may use.")}</div><div class="v">${pctPlain(b.allocation)}</div></div></div></div>`).join("");
-  const dayCards = f === "Live bots" ? "" : s.daytrade.map(r => {
+  const dayCards = f !== "Lab day trades" ? "" : s.daytrade.map(r => {
     const a = (r.last_result || {}).all || {};
     return `<div class="card scard ${isSel("day", r.id) ? "sel" : ""}" data-day="${r.id}">
       <div style="display:flex;align-items:center;gap:8px"><span class="name" style="font-size:16px;font-weight:700">${esc(r.name)}</span>${info(r.explain)}<span class="grow"></span><span class="pill ac">Day trading</span>${examPill(r)}</div>
@@ -176,13 +177,39 @@ function drawStrategies() {
         .map(([k, v, c]) => `<div><div class="k">${esc(metric(k).label)} ${info(metric(k).explain)}</div><div class="v ${c}">${a.growth == null ? "-" : v}</div></div>`).join("")}
         <span class="grow"></span><span class="m" style="font-size:12px">${a.growth == null ? "Not tested yet" : `Backtest from ${esc((r.last_result.period || [""])[0])}`}</span></div></div>`;
   }).join("");
-  $("#slist").innerHTML = botCards + dayCards || `<div class="empty">Nothing here yet.</div>`;
+  const paperCards = f !== "Research" ? "" : s.paper.map(p => `<div class="card scard ${isSel("paper", p.id) ? "sel" : ""}" data-paper="${p.id}">
+      <div style="display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap"><span class="name wrap" style="font-size:16px;font-weight:700;flex:1;min-width:0">${esc(p.title)}</span><span class="pill ac">${p.kind === "day" ? "Day trade" : "Swing"}</span>${P_PILL[p.status] ? `<span class="pill ${P_PILL[p.status][0]}">${P_PILL[p.status][1]}</span>` : ""}</div>
+      <div class="desc wrap" style="margin:0">Trades ${p.plain.markets.map(m => `<b>${esc(m.ticker)}</b>`).join(", ") || "-"}. ${esc(p.plain.buy.split(". ")[0].replace(/\.$/, ""))}.</div>
+      ${p.plain.warning ? `<div class="hint" style="color:var(--amber, #b45309)">${esc(p.plain.warning)}</div>` : ""}
+      <div class="metrics"><div><div class="k">On paper ${info("Growth since it started paper trading, against SPY over the same days.")}</div><div class="v ${tone(p.growth)}">${pct(p.growth)}</div><div class="m" style="font-size:12px">SPY ${pct(p.spy_growth)}</div></div>
+        <div><div class="k">Time on paper ${info("It needs this long, and enough trades, before you're asked to approve it.")}</div><div class="v">${p.months} of ${p.months_needed} mo</div><div class="m" style="font-size:12px">${p.trades} of ${p.trades_needed} trades</div></div>
+        <div><div class="k">Test Sharpe ${info("Return above cash per unit of risk in the 2013-2019 test years (day trades: 2022-2023). Higher is better; compare with SPY.")}</div><div class="v">${num(p.research.sharpe)}</div><div class="m" style="font-size:12px">SPY ${num(p.research.spy_sharpe)}</div></div></div></div>`).join("");
+  $("#slist").innerHTML = paperCards + botCards + dayCards || `<div class="empty">${f === "Research" ? "No strategy is on the paper desk yet. Strategies land here once they pass every research test." : "Nothing here yet."}</div>`;
   drawPanel();
 }
 
 function drawPanel() {
   const s = state.strategies, sel = state.sel;
   $("#sresults").innerHTML = "";
+  if (sel.kind === "paper") {
+    const p = s.paper.find(x => x.id === sel.id);
+    if (!p) { $("#spanel").innerHTML = ""; return; }
+    const x = p.plain, r = p.research;
+    const row = (label, text) => text ? `<div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">${label}</div>${esc(text)}</div>` : "";
+    const yr = v => v == null ? "-" : `${pct(v)} a year`;
+    $("#spanel").innerHTML = `<div><h3 class="wrap" style="font-size:18px">${esc(p.title)}</h3><div class="m" style="font-size:13px;margin-top:4px">${p.kind === "day" ? "Day trade" : "Swing strategy"} on the paper desk since ${esc(p.started)}, run exactly as coded.</div></div>
+      ${p.idea ? row("The idea", p.idea) : ""}
+      <div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">What it trades</div>${x.markets.map(m => `<div><b>${esc(m.ticker)}</b>: ${esc(m.name)}</div>`).join("")}</div>
+      ${row("When it buys", x.buy)}${row("When it sells", x.sell)}${row("How much it puts in", x.size)}${row("Idle money", x.cash)}${row("How often", `${x.when} ${x.direction}`)}
+      ${x.warning ? `<div class="hint wrap" style="color:var(--amber, #b45309)">${esc(x.warning)}</div>` : ""}
+      <div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">How it scored</div>
+        Test years: ${yr(r.growth)} vs SPY ${yr(r.spy_growth)}${r.cash_growth != null ? ` and cash ${yr(r.cash_growth)}` : ""}; Sharpe ${num(r.sharpe)} vs SPY ${num(r.spy_sharpe)}.<br>
+        Locked test (2020 on): ${yr(r.holdout_growth)} vs SPY ${yr(r.holdout_spy_growth)}; Sharpe ${num(r.holdout_sharpe)} vs SPY ${num(r.holdout_spy_sharpe)}.<br>
+        On paper: ${pct(p.growth)} vs SPY ${pct(p.spy_growth)}${p.band ? `; the backtest expected ${pct(p.band.low)} to ${pct(p.band.high)} by now` : ""}.</div>
+      ${p.reason ? `<div class="hint wrap">${esc(p.reason)}</div>` : ""}
+      <div class="hint">${p.trial_id ? `<a href="#research" data-rid="${p.trial_id}" class="ac">See every test it took</a> · ` : ""}Approve or decline it on the <a href="#claude" class="ac">Claude page</a> once it's ready.</div>`;
+    return;
+  }
   if (sel.kind === "bot") {
     const b = s.bots.find(x => x.key === sel.key);
     $("#spanel").innerHTML = `<div><h3 style="font-size:18px">${esc(b.name)}</h3><div class="m" style="font-size:13px;margin-top:4px">A live paper-trading bot.</div></div>
@@ -348,10 +375,12 @@ function resultsHtml(r, label) {
     </div></div>`;
 }
 
+$("#spanel").addEventListener("click", e => { const a = e.target.closest("[data-rid]"); if (a) { state.rsel = Number(a.dataset.rid); state.rstatus = "all"; state.rkind = "all"; } });
 $("#sfilters").onclick = e => { const f = e.target.closest("[data-f]"); if (f) { state.sfilter = f.dataset.f; drawStrategies(); } };
 $("#slist").onclick = e => {
-  const d = e.target.closest("[data-day]"), b = e.target.closest("[data-bot]");
-  if (d) state.sel = {kind: "day", id: Number(d.dataset.day)};
+  const d = e.target.closest("[data-day]"), b = e.target.closest("[data-bot]"), p = e.target.closest("[data-paper]");
+  if (p) state.sel = {kind: "paper", id: Number(p.dataset.paper)};
+  else if (d) state.sel = {kind: "day", id: Number(d.dataset.day)};
   else if (b) state.sel = {kind: "bot", key: b.dataset.bot};
   else return;
   drawStrategies();
@@ -359,7 +388,7 @@ $("#slist").onclick = e => {
 $("#new-strategy").onclick = async () => {
   if (!catalog) catalog = await api("/catalog");
   const {id} = await api("/strategies", {method: "POST", body: {spec: catalog.defaults, reasoning: ""}});
-  state.sel = {kind: "day", id}; state.sfilter = "All"; location.hash = "#strategies"; await renderStrategies(); toast("New strategy added. Change its settings, then test it.");
+  state.sel = {kind: "day", id}; state.sfilter = "Lab day trades"; location.hash = "#strategies"; await renderStrategies(); toast("New strategy added. Change its settings, then test it.");
 };
 
 // Lab
@@ -827,7 +856,7 @@ async function renderResearch() {
     + `<span class="grow"></span><select id="rsort" class="chip"><option value="validation">Best validation Sharpe</option><option value="edge">Most ahead of SPY</option><option value="newest">Newest</option></select>`;
   $("#rsort").value = state.rsort;
   $("#rlist").innerHTML = r.items.length ? r.items.map(x => `<div class="version" style="cursor:pointer;flex-direction:column;gap:4px${x.id === state.rsel ? ";background:var(--soft)" : ""}" data-rid="${x.id}">
-      <div style="display:flex;gap:8px;align-items:center;width:100%"><b style="flex:1;min-width:0">${esc(x.name)}</b><span class="pill ac">${x.kind === "day" ? "Day" : "Swing"}</span>${x.near ? `<span class="pill a">Near-miss</span>` : R_PILL[x.status] ? `<span class="pill ${R_PILL[x.status][0]}">${R_PILL[x.status][1]}</span>` : ""}${x.paper ? `<span class="pill g">On paper</span>` : ""}</div>
+      <div style="display:flex;gap:8px;align-items:center;width:100%"><b class="wrap" style="flex:1;min-width:0">${esc(x.name.replace(/_/g, " "))}</b><span class="pill ac">${x.kind === "day" ? "Day" : "Swing"}</span>${x.near ? `<span class="pill a">Near-miss</span>` : R_PILL[x.status] ? `<span class="pill ${R_PILL[x.status][0]}">${R_PILL[x.status][1]}</span>` : ""}${x.paper ? `<span class="pill g">On paper</span>` : ""}</div>
       <div class="desc">Validation Sharpe ${sh(x.sharpe)} vs SPY ${sh(x.spy_sharpe)}${x.trades != null ? ` · ${x.trades} trades` : ""} · ${esc(x.why)}${x.parent_id ? " · improved version" : ""}</div>
       <div class="hint">${rankText(x)} · ${new Date(x.ts).toLocaleDateString([], {month: "short", day: "numeric"})}${x.origin === "tuned" ? " · tuned by code" : ""}</div></div>`).join("")
     + (r.total > r.items.length ? `<button class="btn" id="rmore" style="margin-top:8px">Show more (${(r.total - r.items.length).toLocaleString()} left)</button>` : "")
@@ -840,9 +869,12 @@ async function renderResearchDetail(id) {
   const d = await api(`/research/${id}`);
   const link = x => `<a href="#research" data-rid="${x.id}">${esc(x.name)}</a>`;
   $("#rside").innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:10px">
-    <div style="display:flex;gap:8px;align-items:center"><h3 style="flex:1">${esc(d.name)}</h3>${R_PILL[d.status] ? `<span class="pill ${R_PILL[d.status][0]}">${R_PILL[d.status][1]}</span>` : ""}</div>
+    <div style="display:flex;gap:8px;align-items:center"><h3 class="wrap" style="flex:1;min-width:0">${esc(d.name.replace(/_/g, " "))}</h3>${R_PILL[d.status] ? `<span class="pill ${R_PILL[d.status][0]}">${R_PILL[d.status][1]}</span>` : ""}</div>
     ${d.hypothesis ? `<div class="desc"><b>Idea:</b> ${esc(d.hypothesis)}</div>` : ""}
-    ${d.rules ? `<div class="desc"><b>Rules:</b> ${esc(d.rules)}</div>` : ""}
+    ${d.plain ? `<div class="desc"><b>Trades:</b> ${d.plain.markets.map(m => `<b>${esc(m.ticker)}</b> (${esc(m.name)})`).join(", ")}</div>
+    <div class="desc"><b>Buys:</b> ${esc(d.plain.buy)}</div><div class="desc"><b>Sells:</b> ${esc(d.plain.sell)}</div>
+    <div class="desc"><b>Size:</b> ${esc(d.plain.size)} ${esc(d.plain.cash)}</div><div class="desc"><b>How often:</b> ${esc(d.plain.when)} ${esc(d.plain.direction)}</div>
+    ${d.plain.warning ? `<div class="hint" style="color:var(--amber, #b45309)">${esc(d.plain.warning)}</div>` : ""}` : d.rules ? `<div class="desc"><b>Rules:</b> ${esc(d.rules)}</div>` : ""}
     <div class="desc"><b>Result:</b> ${esc(d.why)}.${d.rank ? ` Ranked ${rankText(d)} by validation Sharpe${d.rank.of > 1 ? `, better than ${Math.round(d.rank.beats * 100)}% of them` : ""}.` : ""}</div>
     ${scoreRow("Training", d.years.train, d.scores.train)}${scoreRow("Validation", d.years.validation, d.scores.validation)}${scoreRow("Locked test", d.years.holdout, d.scores.holdout)}
     ${d.monte_carlo ? `<div class="desc"><b>Monte Carlo:</b> beat SPY in ${Math.round((d.monte_carlo.edge_chance || 0) * 100)}% of 1,000 reshuffles of its validation years (needs ${Math.round(d.monte_carlo.need * 100)}%)${d.monte_carlo.without_lucky != null ? `; without its best 5% of trades it made ${ppct(d.monte_carlo.without_lucky)}` : ""}${d.monte_carlo.shuffled_drop != null ? `; the same trades in a bad order drop ${ppct(d.monte_carlo.shuffled_drop)}` : ""}.</div>` : ""}

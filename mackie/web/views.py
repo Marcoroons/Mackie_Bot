@@ -488,7 +488,7 @@ def research_detail(store, trial_id):
     years = ({"train": "2016-2021", "validation": "2022-2023", "holdout": "2024 on"} if _kind(t) == "day"
              else {"train": "1995-2012", "validation": "2013-2019", "holdout": "2020 on"})
     return {**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "hypothesis": t.get("hypothesis"),
-            "rules": rules, "recipe": t.get("recipe"), "years": years,
+            "rules": rules, "plain": _plain(t.get("recipe")), "recipe": t.get("recipe"), "years": years,
             "scores": {k: t.get(k) for k in ("train", "validation", "holdout") if t.get(k)},
             "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
             "children": [_research_row(x, ranks.get(x.get("id")), paper.get(x.get("id")))
@@ -507,3 +507,41 @@ def rule_checks(store):
                for x in strategies(store) if str(x.get("status", "")).startswith("shadow")]
     return {"funnel": funnel(trials), "calibration": store.get_state(CALIBRATION) or None,
             "shadows": {**shadow_report(store), "items": shadows[-20:]}}
+
+
+def paper_cards(store, s):
+    """The Strategies page: every strategy on the paper desk (or approved, or retired in the last 30 days), each
+    explained rule by rule, with its research scores and how it's doing on paper."""
+    from ..paper import strategies
+    from ..research.explain import explain
+
+    trials = {t.get("id"): t for t in store.rows("research_trials")}
+    by_id = {x["id"]: x for x in strategies(store)}
+    out = []
+    for item in _paper_desk(store, s)["strategies"]:
+        raw = by_id.get(item["id"]) or {}
+        t = trials.get(item.get("trial_id")) or {}
+        v, h = t.get("validation") or {}, t.get("holdout") or {}
+        try:
+            plain = explain(raw.get("recipe") or {})
+        except Exception as e:  # an old recipe the explainer can't read shouldn't break the page
+            plain = {"markets": [], "buy": f"(couldn't explain this recipe: {type(e).__name__})", "sell": "", "size": "",
+                     "cash": "", "when": "", "direction": "", "warning": None}
+        out.append({**{k: item[k] for k in ("id", "name", "kind", "status", "started", "months", "months_needed",
+                                             "trades", "trades_needed", "growth", "spy_growth", "worst_drop", "reason",
+                                             "trial_id", "in_range", "band")},
+                    "title": item["name"].replace("_", " "), "idea": raw.get("hypothesis"), "plain": plain,
+                    "research": {"sharpe": v.get("sharpe"), "spy_sharpe": v.get("spy_sharpe"), "growth": v.get("growth"),
+                                 "spy_growth": v.get("spy_growth"), "cash_growth": v.get("cash_growth"),
+                                 "holdout_sharpe": h.get("sharpe"), "holdout_spy_sharpe": h.get("spy_sharpe"),
+                                 "holdout_growth": h.get("growth"), "holdout_spy_growth": h.get("spy_growth")}})
+    return out
+
+
+def _plain(recipe):
+    from ..research.explain import explain
+
+    try:
+        return explain(recipe) if recipe else None
+    except Exception:
+        return None
