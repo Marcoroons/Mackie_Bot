@@ -80,7 +80,7 @@ class Settings:
     agent_every_minutes: int = field(default_factory=lambda: int(_env("AGENT_EVERY_MINUTES", 20)))
     agent_daily_spend: float = field(default_factory=lambda: _float("AGENT_DAILY_SPEND", 5.0))
     max_exposure: float = field(default_factory=lambda: _float("MAX_EXPOSURE", 1.0))  # total positions / equity
-    stress_exposure: float = field(default_factory=lambda: _float("STRESS_EXPOSURE", 0.5))  # share of max_exposure when stressed (mackie/market.py)
+    stress_exposure: float = field(default_factory=lambda: _float("STRESS_EXPOSURE", 1.0))  # share of max_exposure when stressed (1.0 = no cut) (mackie/market.py)
     max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
     trader_model: str = field(default_factory=lambda: _env("TRADER_MODEL", "claude-sonnet-5-5"))  # desks + chat
 

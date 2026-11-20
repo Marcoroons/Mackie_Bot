@@ -7,7 +7,7 @@ Two plain signals, both from daily closes, worked out every night by the worker 
   five years (the median of every 20-day stretch). STRESS_SWINGS (1.5) times usual or more counts as big.
 
 Levels: "calm" (neither), "cautious" (one of the two) and "stressed" (both). While the market is stressed the
-stocks desk may only have STRESS_EXPOSURE (Settings, default 50%) of its usual "most invested at once" in
+stocks desk may only have STRESS_EXPOSURE (Settings; default 100%, so no cut until marco lowers it) of its usual "most invested at once" in
 positions. Prices react to news faster than any headline reader, so a CEO change or an election shock shows up
 here within a day without reading a single headline. The desks still read the news themselves; this is the code
 rule underneath them.

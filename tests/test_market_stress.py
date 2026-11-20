@@ -29,7 +29,9 @@ def test_gauge_levels():
 
 
 def test_stressed_market_cuts_the_stocks_desk_cap():
-    store, s = MemoryStore(verbose=False), settings()
+    store = MemoryStore(verbose=False)
+    assert settings().stress_exposure == 1.0                           # default: the desk sees the level, no cut
+    s = settings(stress_exposure=0.5)                                  # marco can turn the cut on in Settings
     assert market.exposure_cap(s, store) == s.max_exposure            # not measured yet: no cut
     crash = np.concatenate([np.full(150, -0.002), np.random.default_rng(2).normal(-0.004, 0.03, 40)])
     market.update(store, pd.DataFrame({"SPY": spy(tail=crash)}))
