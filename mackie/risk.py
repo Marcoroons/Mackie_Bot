@@ -68,7 +68,7 @@ class AgentGuard:
         self.account = account
         self.positions = positions
         self.trades_today = trades_today
-        self.off_limits = set(off_limits)  # symbols the code bots own (share mode)
+        self.off_limits = set(off_limits)  # symbols Claude may not trade (none since the code bots were removed)
         self.risk = RiskManager(settings, account, peak_equity)
 
     @property
@@ -106,7 +106,7 @@ class AgentGuard:
         if self.trades_today >= self.s.max_trades_per_day:
             return False, f"already made {self.trades_today} trades today (limit {self.s.max_trades_per_day})", 0
         if symbol in self.off_limits:
-            return False, f"{symbol} belongs to a code bot in share mode", 0
+            return False, f"{symbol} is off limits", 0
         if symbol in self.positions:
             return False, f"already holding {symbol}; close it first to change it", 0
         if direction not in ("long", "short"):

@@ -11,6 +11,9 @@ coded, and marco hears about it on Telegram.
 DAY_SHARE of the requests are day-trade requests (mackie/research/intraday.py): Claude designs intraday strategies
 from the day-trading lab's pieces, and the code backtests them on 5-minute bars since 2016 with the same four rules.
 Day-trade winners join the paper desk as "day" strategies.
+
+marco's waiting ideas (mackie/research/ideas.py) go first: one swing request and one day-trade request ask Claude to
+design testable strategies from them, and they're marked "sent" once the batch is on its way.
 """
 import json
 import math
@@ -19,6 +22,7 @@ import anthropic
 
 from ..notify import notify
 from ..store import now
+from . import ideas as marco_ideas
 from . import intraday, optimise
 from .loop import kind_of, score
 from .researcher import SYSTEM, Proposal, Recipe, leaderboard_text, to_dict
@@ -94,7 +98,9 @@ def submit(store, settings, client=None):
     wins = optimise.opportunities(store, trials, per, kind="swing") if n_swing > 2 else []
     misses = optimise.near_misses(trials, max(int(n_swing * IMPROVE_SHARE) - bool(wins), 0) * per, kind="swing") if n_swing > 1 else []
     groups = [misses[i:i + per] for i in range(0, len(misses), per)]
-    requests = [request("improve-w-0", upgrade + json.dumps([optimise.for_claude(t, why) for t, why in wins], indent=1))] if wins else []
+    suggested = marco_ideas.waiting(store)
+    requests = [request("idea-0", marco_ideas.prompt(suggested, per, "swing"))] if suggested else []
+    requests += [request("improve-w-0", upgrade + json.dumps([optimise.for_claude(t, why) for t, why in wins], indent=1))] if wins else []
     requests += [request(f"improve-{g}", improve.format("; the code already tunes those")
                          + json.dumps([optimise.for_claude(t) for t in group], indent=1))
                  for g, group in enumerate(groups)]
@@ -106,7 +112,8 @@ def submit(store, settings, client=None):
     day_misses = optimise.near_misses(day_trials, max(int(n_day * IMPROVE_SHARE) - bool(day_wins), 0) * per,
                                       kind="day") if n_day > 1 else []
     day_groups = [day_misses[i:i + per] for i in range(0, len(day_misses), per)]
-    day_requests = [request("day-improve-w-0", upgrade + json.dumps([intraday.for_claude(t, why) for t, why in day_wins],
+    day_requests = [request("day-idea-0", marco_ideas.prompt(suggested, per, "day"), "day")] if suggested and n_day else []
+    day_requests += [request("day-improve-w-0", upgrade + json.dumps([intraday.for_claude(t, why) for t, why in day_wins],
                                                                     indent=1), "day")] if day_wins else []
     day_requests += [request(f"day-improve-{g}", improve.format("")
                              + json.dumps([intraday.for_claude(t) for t in group], indent=1), "day")
@@ -120,6 +127,7 @@ def submit(store, settings, client=None):
     optimise.mark_looked(store, looked)
     misses += day_misses + looked
     batch = client.messages.batches.create(requests=requests)
+    marco_ideas.mark_sent(store, [i["id"] for i in suggested], batch.id)
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
                             "parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "swing"},

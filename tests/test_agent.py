@@ -68,11 +68,7 @@ def test_schedule_spend_cap_and_day_trade_close(monkeypatch):
     assert trader.ClaudeTrader(s, broker, store, FakeClaude([])).run("check")["status"] == "skipped"
 
 
-def test_review_cannot_trade_and_code_bots_step_aside():
-    from fakes import minute_bars
-
-    from mackie.bots import tick
-
+def test_review_cannot_trade_and_overseer_mode_cannot_trade_at_all():
     store, broker = MemoryStore(verbose=False), FakeBroker(closes=closes())
     fake = FakeClaude([[tool("place_trade", {"symbol": "SPY", "direction": "long", "dollars": 1000, "stop_pct": 1,
                                              "target_pct": 2, "hold": "day", "reason": "x"})],
@@ -81,12 +77,10 @@ def test_review_cannot_trade_and_code_bots_step_aside():
     assert r["actions"][0]["result"]["error"].startswith("the market is closed") and not broker.orders
     assert store.recent("agent_journal")[0]["kind"] == "lesson"
 
-    day = datetime.now(ET).date()
-    broker._bars = {"QQQ": minute_bars(day, [102] * 5)}
-    assert tick(settings(), broker, store) == "ok"
-    assert store.recent("bot_runs", ts_col="started_at")[0]["bots"] == []
-    tick(settings(trader_mode="code"), broker, store)
-    assert store.recent("bot_runs", ts_col="started_at")[0]["bots"] == ["intraday", "weekly", "news"]
+    guard = trader.ClaudeTrader(settings(trader_mode="code"), broker, store, FakeClaude([]))._guard(
+        broker.account(), broker.positions())
+    assert guard.approve("SPY", "long", 1000, 100.0, 0.01) == (False, "Claude isn't the trader right now (Settings > "
+                                                                    "Who trades)", 0)
 
 
 def test_ask_mode_waits_for_marco(monkeypatch):

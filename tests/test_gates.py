@@ -1,4 +1,4 @@
-"""The simulated crypto account, the paper desk's gates and the agreed loss limits, without real APIs."""
+"""The simulated crypto account (parked with the crypto desk), the paper desk's gates and the agreed loss limits, without real APIs."""
 from datetime import date, timedelta
 
 import numpy as np
@@ -29,7 +29,7 @@ class Sim(SimCryptoBroker):
 
 def test_simulated_crypto_account_charges_fees_and_keeps_its_book():
     store = MemoryStore(verbose=False)
-    s = settings()
+    s = settings(crypto_enabled=True)
     assert s.crypto_on and s.crypto_simulated  # no crypto keys needed: works from Singapore
     assert isinstance(make_crypto(s, store), SimCryptoBroker)
     assert not settings(crypto_key="ck", crypto_secret="cs").crypto_simulated
@@ -152,14 +152,13 @@ def test_page_telegram_and_settings_know_the_paper_desk(monkeypatch):
     items = paper.strategies(store)
     items[0]["status"] = "awaiting"
     paper._save(store, items)
-    client = TestClient(create_app(settings(), store, FakeBroker(), crypto=Sim(store, {})))
+    client = TestClient(create_app(settings(), store, FakeBroker()))
     page = client.get("/api/claude").json()
-    assert page["paper"]["strategies"][0]["months_needed"] == 6 and page["paper"]["pipeline"]["awaiting"] == 1
-    assert page["crypto"]["simulated"]
+    assert page["paper"]["strategies"][0]["months_needed"] == 2 and page["paper"]["pipeline"]["awaiting"] == 1
     assert client.post("/api/paper/1", json={"approve": False, "note": ""}).json()["strategy"]["status"] == "declined"
     assert client.post("/api/paper/1", json={"approve": True, "note": ""}).status_code == 409
     s = client.put("/api/settings", json={"graduate_months_day": 4}).json()
-    assert s["values"]["graduate_months_day"] == 4 and "simulated" in s["connections"]["crypto"]["detail"]
+    assert s["values"]["graduate_months_day"] == 4 and "crypto" not in s["connections"]
 
     calls = []
     monkeypatch.setattr(telegram, "call", lambda method, token=None, **p: calls.append((method, p)) or {"ok": True})

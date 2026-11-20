@@ -1,4 +1,4 @@
-"""A pretend Alpaca account so the bots can be tested without network access."""
+"""A pretend Alpaca account so the worker and Claude's desk can be tested without network access."""
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -6,15 +6,6 @@ import numpy as np
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
-
-
-def minute_bars(day, closes_after_range, range_high=101.0, range_low=99.0):
-    """Minute bars from 9:30 ET: a flat opening range, then the given closes one per minute."""
-    start = datetime(day.year, day.month, day.day, 9, 30, tzinfo=ET)
-    rows = [dict(open=100, high=range_high, low=range_low, close=100, volume=1000) for _ in range(15)]
-    rows += [dict(open=c, high=c, low=c, close=c, volume=1000) for c in closes_after_range]
-    idx = pd.date_range(start, periods=len(rows), freq="1min").tz_convert("UTC")
-    return pd.DataFrame(rows, index=idx)
 
 
 class FakeBroker:

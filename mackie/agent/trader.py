@@ -165,12 +165,9 @@ class ClaudeTrader:
         today = et_day_start()
         trades = [o for o in self.store.recent("orders", ts_col="submitted_at", since=today)
                   if o.get("bot") == self.BOT and o.get("status") != "rejected_by_risk" and o.get("side") != "close"]
-        off = ()
-        if self.s.trader_mode == "share":
-            off = (*self.s.intraday_symbols, *self.s.weekly_symbols, *self.s.news_symbols)
         from ..market import exposure_cap
 
-        return AgentGuard(self.s, account, positions, self.store.peak_equity(), len(trades), off,
+        return AgentGuard(self.s, account, positions, self.store.peak_equity(), len(trades),
                           max_exposure=exposure_cap(self.s, self.store))
 
     def context(self, kind, account, positions, guard):

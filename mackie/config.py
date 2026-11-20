@@ -1,4 +1,4 @@
-"""Settings for the bots, read from environment variables (GitHub Actions secrets or a local .env file)."""
+"""Settings, read from environment variables (Railway variables or a local .env file)."""
 import os
 from dataclasses import dataclass, field
 
@@ -20,8 +20,8 @@ def _float(name, default):
 
 
 # Settings the website may change, with the range it accepts: (label, low, high)
-TRADER_MODES = {"claude": "Claude trades the whole account", "share": "Claude 60%, code bots 40%",
-                "code": "Only the code bots trade"}
+TRADER_MODES = {"claude": "Claude trades the whole account", "share": "Claude trades 60%, the rest stays in cash",
+                "code": "Overseer only: Claude makes no trades"}
 CLAUDE_SHARE = {"claude": 1.0, "share": 0.6, "code": 0.0}
 APPROVAL_MODES = {"ask": "Claude asks you before each new trade", "auto": "Claude trades on its own"}
 EDITABLE = {
@@ -32,9 +32,6 @@ EDITABLE = {
     "max_exposure": ("Most invested at once", 0.25, 2.0),
     "stress_exposure": ("Share of that allowed while the market is stressed", 0.25, 1.0),
     "max_trades_per_day": ("Claude trades per day", 1, 40),
-    "crypto_enabled": ("Crypto desk", None, None),
-    "crypto_daily_spend": ("Crypto desk spend per day ($)", 0.5, 20),
-    "crypto_max_trades": ("Crypto trades per day", 1, 20),
     "research_per_day": ("Strategies tested per day", 10, 500),
     "graduate_months_day": ("Months on paper: day strategies", 1, 12),
     "graduate_months_swing": ("Months on paper: swing strategies", 1, 24),
@@ -62,11 +59,6 @@ class Settings:
     # Kill switch: set TRADING_ENABLED=false to stop all new orders without touching code
     trading_enabled: bool = field(default_factory=lambda: _env("TRADING_ENABLED", "true").lower() != "false")
 
-    # Share of account equity each bot may use (they should add up to 1.0 or less)
-    alloc_intraday: float = field(default_factory=lambda: _float("ALLOC_INTRADAY", 0.30))
-    alloc_weekly: float = field(default_factory=lambda: _float("ALLOC_WEEKLY", 0.40))
-    alloc_news: float = field(default_factory=lambda: _float("ALLOC_NEWS", 0.30))
-
     # Risk limits (see the roadmap doc)
     risk_per_trade: float = field(default_factory=lambda: _float("RISK_PER_TRADE", 0.01))
     max_position_pct: float = field(default_factory=lambda: _float("MAX_POSITION_PCT", 0.20))
@@ -84,11 +76,13 @@ class Settings:
     max_trades_per_day: int = field(default_factory=lambda: int(_env("MAX_TRADES_PER_DAY", 10)))
     trader_model: str = field(default_factory=lambda: _env("TRADER_MODEL", "claude-sonnet-5-5"))  # desks + chat
 
-    # Crypto desk (mackie/agent/crypto_desk.py), checked around the clock. With ALPACA_CRYPTO_* keys it trades that
-    # Alpaca account; without them, Mackie's own simulated paper account priced from Alpaca (mackie/crypto.py)
+    # Crypto desk (mackie/agent/crypto_desk.py): PARKED. Alpaca crypto is blocked in Singapore, so it only ever traded
+    # a simulation. The code is kept, but it's off by default, the worker doesn't run it and the app doesn't show it.
+    # With ALPACA_CRYPTO_* keys it trades that Alpaca account; without them, Mackie's own simulated paper account
+    # priced from Alpaca (mackie/crypto.py)
     crypto_key: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_API_KEY"))
     crypto_secret: str = field(default_factory=lambda: _env("ALPACA_CRYPTO_SECRET_KEY"))
-    crypto_enabled: bool = field(default_factory=lambda: _env("CRYPTO_DESK", "true").lower() != "false")
+    crypto_enabled: bool = field(default_factory=lambda: _env("CRYPTO_DESK", "false").lower() == "true")
     crypto_every_minutes: int = field(default_factory=lambda: int(_env("CRYPTO_EVERY_MINUTES", 60)))
     crypto_daily_spend: float = field(default_factory=lambda: _float("CRYPTO_DAILY_SPEND", 2.0))
     crypto_max_trades: int = field(default_factory=lambda: int(_env("CRYPTO_MAX_TRADES", 6)))
@@ -101,7 +95,7 @@ class Settings:
 
     # Paper desk (mackie/paper.py): how long a strategy runs on paper before marco decides on it
     graduate_months_day: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_DAY", 3)))
-    graduate_months_swing: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_SWING", 6)))
+    graduate_months_swing: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_SWING", 2)))
     graduate_trades_day: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_DAY", 100)))
     graduate_trades_swing: int = field(default_factory=lambda: int(_env("GRADUATE_TRADES_SWING", 30)))
 
@@ -117,34 +111,6 @@ class Settings:
     @property
     def claude_share(self):
         return CLAUDE_SHARE.get(self.trader_mode, 0.0) if self.anthropic_key else 0.0
-
-    # Universes. Each bot trades its own symbols so they never fight over a position.
-    intraday_symbols: tuple = ("QQQ", "IWM", "DIA")
-    weekly_risky: tuple = ("SPY", "EFA")
-    weekly_safe: str = "AGG"
-    weekly_cash: str = "SHY"
-    news_symbols: tuple = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "AMD", "NFLX")
-
-    # News bot thresholds
-    news_min_sentiment: float = field(default_factory=lambda: _float("NEWS_MIN_SENTIMENT", 0.6))
-    news_min_confidence: float = field(default_factory=lambda: _float("NEWS_MIN_CONFIDENCE", 0.7))
-    news_max_positions: int = 4
-    news_hold_days: int = 3
-    news_stop_pct: float = 0.03
-    news_target_pct: float = 0.06
-
-    @property
-    def weekly_symbols(self):
-        return (*self.weekly_risky, self.weekly_safe, self.weekly_cash)
-
-    def bot_for_symbol(self, symbol):
-        if symbol in self.intraday_symbols:
-            return "intraday"
-        if symbol in self.weekly_symbols:
-            return "weekly"
-        if symbol in self.news_symbols:
-            return "news"
-        return "other"
 
     def with_overrides(self, store):
         """These settings with any changes made on the website's Settings page (saved in bot_state "settings")."""

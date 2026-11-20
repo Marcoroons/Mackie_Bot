@@ -113,7 +113,7 @@ def test_research_page_lists_every_strategy_and_paper_desk_draws_against_spy(mon
                                      "validation": {"sharpe": 0.2, "spy_sharpe": 0.6, "trades": 80}})
     paper.add(store, w)
     items = paper.strategies(store)
-    items[0]["started"] = (date.today() - timedelta(days=90)).isoformat()
+    items[0]["started"] = (date.today() - timedelta(days=55)).isoformat()  # under the 2 months a swing strategy needs
     paper._save(store, items)
     paper.update(store, settings(), closes())
     st = paper.strategies(store)[0]["stats"]
