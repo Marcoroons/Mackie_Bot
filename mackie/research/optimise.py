@@ -50,6 +50,8 @@ REASONS = {"no_result": "it never took a position",
            "consistency": "it beat cash (a day trade: made money) in only half of its training and validation years "
                           "or fewer",
            "params": "it has more than 6 settings that could be tuned, so it's easy to fit to the past",
+           "prop": "kept small enough to stay inside a prop firm's 5% daily and 10% total loss limits, it no longer "
+                   "earned 4% a year",
            "costs": "at double the trading costs its validation Sharpe no longer beat SPY's",
            "dsr": "its edge wasn't strong enough to rule out luck after counting every strategy tried",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
@@ -59,7 +61,7 @@ REASONS = {"no_result": "it never took a position",
            "holdout": "it failed the locked holdout test",
            "upgrade": "it passed every test but wasn't 10% better than the winner it tried to improve"}
 # Rules a near-miss may have failed and still be worked on (every rule before the locked test)
-FIXABLE = ("validation", "money", "walk_forward", "consistency", "params", "dsr", "robust", "costs", "monte_carlo",
+FIXABLE = ("validation", "money", "walk_forward", "consistency", "params", "prop", "dsr", "robust", "costs", "monte_carlo",
            "downturn")
 
 

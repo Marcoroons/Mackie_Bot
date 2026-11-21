@@ -355,6 +355,12 @@ def _checks(t):
     if c.get("params"):
         x = c["params"]
         add("params", x, f"{x['count']} settings that could be tuned (at most {x['max']})")
+    if c.get("prop"):
+        x = c["prop"]
+        add("prop", x, "too little history to judge" if x["edge"] is None else
+            f"at {x['size']:.0%} size (worst day {x.get('worst_day', 0):.1%}, worst drop {x.get('worst_drop', 0):.1%} at "
+            f"full size; limits {x['daily_limit']:.0%} a day and {x['drawdown_limit']:.0%} in total, 80% used) it earns "
+            f"{x['edge']:+.1%} a year in the validation years (needs {x['need']:+.0%})")
     if c.get("costs"):
         x = c["costs"]
         add("costs", x, "no validation result at double costs" if x["sharpe"] is None else
@@ -427,7 +433,8 @@ def paper_cards(store, s):
                     "research": {"sharpe": v.get("sharpe"), "spy_sharpe": v.get("spy_sharpe"), "growth": v.get("growth"),
                                  "spy_growth": v.get("spy_growth"), "cash_growth": v.get("cash_growth"),
                                  "holdout_sharpe": h.get("sharpe"), "holdout_spy_sharpe": h.get("spy_sharpe"),
-                                 "holdout_growth": h.get("growth"), "holdout_spy_growth": h.get("spy_growth")}})
+                                 "holdout_growth": h.get("growth"), "holdout_spy_growth": h.get("spy_growth"),
+                                 "prop_size": ((t.get("checks") or {}).get("prop") or {}).get("size")}})
     return out
 
 

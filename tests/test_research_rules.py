@@ -125,8 +125,8 @@ def test_double_costs_must_still_beat_spy(close):
 
 
 def test_rule_lists_funnel_and_reasons_include_the_new_rules():
-    new = ["money", "walk_forward", "consistency", "params", "costs"]
-    assert checks.RULES == ["validation", *new[:4], "dsr", "robust", "costs", "monte_carlo", "downturn", "holdout"]
+    new = ["money", "walk_forward", "consistency", "params", "prop", "costs"]
+    assert checks.RULES == ["validation", *new[:5], "dsr", "robust", "costs", "monte_carlo", "downturn", "holdout"]
     assert set(checks.RULES) <= set(checks.LABELS) and set(new) <= set(optimise.REASONS)
     assert checks.LABELS["money"] == "Earn 4% a year above cash" and checks.SHADOW_RULES == ("monte_carlo", "downturn")
     trials = [{"id": i, "recipe": hold("GLD"), "failed_at": f, "status": "tested", "validation": {"sharpe": 1, "spy_sharpe": 0.5},
@@ -198,7 +198,7 @@ def test_research_detail_shows_the_checks_and_capacity(close):
     store = MemoryStore(verbose=False)
     loop.score(store, close, [("Gold", "h", hold("GLD")), ("Bonds", "h", hold("IEF"))], {"model": "m"})
     gold, bonds = views.research_detail(store, 1), views.research_detail(store, 2)
-    assert [c["rule"] for c in gold["checks"]] == ["money", "walk_forward", "consistency", "params", "costs"]
+    assert [c["rule"] for c in gold["checks"]] == ["money", "walk_forward", "consistency", "params", "prop", "costs"]
     assert all(c["passed"] for c in gold["checks"]) and gold["capacity"]["dollars"] is None
     money = bonds["checks"][0]
     assert money["label"] == "Earn 4% a year above cash" and not money["passed"] and "above cash" in money["text"]
