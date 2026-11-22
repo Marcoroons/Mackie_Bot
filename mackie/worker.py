@@ -29,6 +29,9 @@ from .store import now
 HEARTBEAT_FRESH = timedelta(minutes=5)
 
 
+COMMIT = os.environ.get("RAILWAY_GIT_COMMIT_SHA")  # the code this worker runs, so the watchdog can spot old code
+
+
 def worker_alive(store):
     """True if a worker wrote a heartbeat in the last few minutes (used by GitHub Actions to skip its run)."""
     beat = store.get_state("worker").get("heartbeat")
@@ -167,7 +170,7 @@ def step(settings, broker, store, state, clock=None):
     if "last_nightly" not in state:  # survives restarts, so a redeploy doesn't rerun tonight's research
         state["last_nightly"] = store.get_state("worker").get("last_nightly")
     state.setdefault("started", t.isoformat())
-    store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "last_nightly": state["last_nightly"]})
+    store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "commit": COMMIT, "last_nightly": state["last_nightly"]})
     is_open = broker.clock()["is_open"]
     if is_open or state.get("last_snapshot") is None or t - state["last_snapshot"] >= timedelta(minutes=30):
         try:
@@ -222,6 +225,14 @@ def step(settings, broker, store, state, clock=None):
             except Exception:
                 pass
             print(f"research collect failed\n{traceback.format_exc(limit=3)}")
+    if state.get("last_watchdog") is None or t - state["last_watchdog"] >= timedelta(hours=1):
+        state["last_watchdog"] = t
+        try:  # silent breakage: research gone quiet, Supabase behind the code (mackie/watchdog.py)
+            from .watchdog import check
+
+            check(store, t)
+        except Exception:
+            print(f"watchdog failed\n{traceback.format_exc(limit=3)}")
     try:
         from .report import send_due
 
@@ -233,7 +244,7 @@ def step(settings, broker, store, state, clock=None):
     today = t.date().isoformat()
     if t.hour >= hour and state.get("last_nightly") != today:
         state["last_nightly"] = today
-        store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "last_nightly": today})
+        store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "commit": COMMIT, "last_nightly": today})
         nightly(live, store, broker)
         ran.append("nightly")
     return ran

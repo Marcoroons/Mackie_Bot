@@ -232,12 +232,14 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
                                                                                          "promoted": 0, "cost": 0.0}
     today = {"date": day, "tested": today["tested"] + len(everything), "promoted": today["promoted"] + len(promoted),
              "cost": round(today["cost"] + total, 4)}
-    store.set_state(STATE, {"today": today, "last": {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(everything),
-                                                     "promoted": len(promoted), "failed_requests": failed,
-                                                     "improved": sum(1 for x in everything if x.get("parent_id")),
-                                                     "day_tested": len(new_day), "day_error": day_error,
-                                                     "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"),
-                                                     "cost": round(total, 4)}})
+    last = {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(everything), "promoted": len(promoted),
+            "failed_requests": failed, "improved": sum(1 for x in everything if x.get("parent_id")),
+            "day_tested": len(new_day), "day_error": day_error,
+            "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"), "cost": round(total, 4)}
+    store.set_state(STATE, {"today": today, "last": last})
+    from ..watchdog import send_digest
+
+    send_digest(store, everything, last)  # what was tested and where it stopped, on Telegram (no Claude spend)
     return everything
 
 
