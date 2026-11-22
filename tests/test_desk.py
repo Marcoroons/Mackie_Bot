@@ -1,4 +1,6 @@
 """The desk chat, the playbook, Telegram and alerts, all without real APIs."""
+import json
+
 import numpy as np
 import pandas as pd
 from daytrade_fakes import FakeClaude, text, tool
@@ -8,6 +10,7 @@ from mackie import notify as notify_mod
 from mackie import telegram
 from mackie.agent import desk, trader
 from mackie.config import Settings
+from mackie.research import ideas
 from mackie.store import MemoryStore
 
 
@@ -150,3 +153,41 @@ def test_desk_never_resends_old_reasoning_blocks():
     assert all(b.get("type") != "thinking" for m in sent if isinstance(m["content"], list) for b in m["content"])
     assert sent[1]["content"] == [{"type": "text", "text": "hello"}]
     assert all(b.get("type") != "thinking" for m in d.messages() for b in m["content"])
+
+
+def test_desk_can_see_research_its_trades_and_send_ideas():
+    """The chat answers from research and Alpaca's fills instead of guessing."""
+    store = MemoryStore(verbose=False)
+    store.insert("research_trials", {"name": "Gold trend", "status": "failed_holdout", "failed_at": "holdout",
+                                     "recipe": {}, "validation": {"sharpe": 0.9, "spy_sharpe": 0.6, "growth": 0.08}})
+    store.insert("research_trials", {"name": "ORB QQQ", "status": "tested", "failed_at": "costs",
+                                     "recipe": {"engine": "day"}, "validation": {"sharpe": 0.4, "trades": 80}})
+    store.insert("orders", {"submitted_at": "2026-11-10T15:00:00+00:00", "bot": "claude", "symbol": "NVDA",
+                            "client_order_id": "claude-NVDA-1", "reason": "range broke on volume"})
+    broker = FakeBroker(closes=closes())
+    broker.filled = [
+        {"symbol": "NVDA", "side": "buy", "qty": 10, "price": 100.0, "filled_at": "2026-11-10T15:00:00+00:00",
+         "client_order_id": "claude-NVDA-1"},
+        {"symbol": "NVDA", "side": "sell", "qty": 10, "price": 104.0, "filled_at": "2026-11-10T19:00:00+00:00",
+         "client_order_id": "claude-NVDA-1-target"},
+        {"symbol": "QQQ", "side": "sell", "qty": 5, "price": 500.0, "filled_at": "2026-11-11T15:00:00+00:00",
+         "client_order_id": "claude-QQQ-2"},
+        {"symbol": "SPY", "side": "buy", "qty": 3, "price": 600.0, "filled_at": "2026-11-12T15:00:00+00:00",
+         "client_order_id": "strat-1-SPY-x"}]
+    fake = FakeClaude([[tool("research_status", {}), tool("my_trades", {"days": 30}, 2),
+                        tool("send_to_research", {"text": "ORB on QQQ: 15-minute range, stop at the low"}, 3)],
+                       [text("Two tested so far; NVDA made $40; sent ORB to research.")]])
+    d = desk.Desk(settings(), broker, store, fake)
+    d.talk("have we backtested anything?")
+    results = {b["tool_use_id"]: json.loads(b["content"]) for m in d.messages() for b in m["content"]
+               if b.get("type") == "tool_result"}
+    research, trades, sent = (results[f"toolu_{n}_{i}"] for i, n in
+                              enumerate(("research_status", "my_trades", "send_to_research"), 1))
+    assert research["pipeline"]["tested"] == 2 and research["latest"][0]["failed_at"] == "costs"
+    assert research["best_recent"][0]["name"] == "Gold trend"
+    trip = trades["round_trips"][0]
+    assert (trip["symbol"], trip["pnl"], trip["why"]) == ("NVDA", 40.0, "range broke on volume")
+    assert trades["closed_trades"] == 1 and trades["still_open"]["QQQ"][0]["qty"] == -5
+    assert trades["still_open"]["SPY"][0]["qty"] == 3
+    assert sent["saved"] and ideas.waiting(store)[0]["text"].startswith("ORB on QQQ")
+    assert "Never ask marco" in desk.SYSTEM and "research_status" in desk.SYSTEM

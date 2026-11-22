@@ -12,8 +12,8 @@ from alpaca.data.historical.stock import StockHistoricalDataClient
 from alpaca.data.requests import NewsRequest, StockBarsRequest, StockLatestTradeRequest
 from alpaca.data.timeframe import TimeFrame
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderClass, OrderSide, TimeInForce
-from alpaca.trading.requests import MarketOrderRequest, StopLossRequest, TakeProfitRequest
+from alpaca.trading.enums import OrderClass, OrderSide, QueryOrderStatus, TimeInForce
+from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, StopLossRequest, TakeProfitRequest
 
 
 class AlpacaBroker:
@@ -189,6 +189,24 @@ class AlpacaBroker:
         filled, avg = getattr(o, "filled_qty", None), getattr(o, "filled_avg_price", None)
         return {**_order_dict(o), "filled_qty": float(filled) if filled else 0.0,
                 "filled_avg_price": float(avg) if avg else None}
+
+    def filled_orders(self, days=30):
+        """Every filled order of the last `days` days, oldest first, with its fill price and time (bracket legs
+        included, so stops and targets that filled show up too)."""
+        after = datetime.now(timezone.utc) - timedelta(days=days)
+        orders = self.trading.get_orders(GetOrdersRequest(status=QueryOrderStatus.CLOSED, after=after, limit=500,
+                                                          nested=True))
+        flat = []
+        for o in orders:
+            flat += [o] + list(getattr(o, "legs", None) or [])
+        out = []
+        for o in flat:
+            if not getattr(o, "filled_at", None) or not getattr(o, "filled_avg_price", None):
+                continue
+            out.append({"symbol": o.symbol, "side": str(getattr(o.side, "value", o.side)),
+                        "qty": float(o.filled_qty), "price": float(o.filled_avg_price),
+                        "filled_at": o.filled_at.isoformat(), "client_order_id": o.client_order_id or ""})
+        return sorted(out, key=lambda x: x["filled_at"])
 
 
 def _order_dict(order):  # the keys match the orders table's columns
