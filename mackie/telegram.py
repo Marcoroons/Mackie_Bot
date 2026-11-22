@@ -189,9 +189,17 @@ class Bot:
         sleeve = sleeve_symbols(self.store)
         if sleeve:
             lines.append("Approved strategies hold: " + ", ".join(sorted(sleeve)))
-        last_batch = (self.store.get_state("research_factory") or {}).get("last")
+        factory = self.store.get_state("research_factory") or {}
+        last_batch = factory.get("last")
         if last_batch:
-            lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']}")
+            lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']} "
+                         f"({str(last_batch.get('ts'))[:16].replace('T', ' ')} UTC)")
+        if factory.get("batch_id"):
+            lines.append(f"Research batch waiting since {str(factory.get('submitted'))[:16].replace('T', ' ')} UTC"
+                         + (f", collecting it fails: {factory['collect_error'][:200]}" if factory.get("collect_error") else ""))
+        behind = (self.store.get_state("schema") or {}).get("missing")
+        if behind:
+            lines.append(f"Supabase is missing {len(behind)} columns ({', '.join(behind[:4])}): rerun sql/schema.sql")
         beat = (self.store.get_state("worker") or {}).get("heartbeat")
         lines.append(f"Worker last checked in: {str(beat)[:16].replace('T', ' ')} UTC" if beat else "Worker: no check-in recorded")
         g = self.store.get_state("market_stress") or {}

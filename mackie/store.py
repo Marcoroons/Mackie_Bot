@@ -28,19 +28,47 @@ class SupabaseStore:
         from supabase import create_client
 
         self.db = create_client(url, key)
+        self.missing = set()  # "table.column" that Supabase doesn't have yet (sql/schema.sql not rerun)
+
+    def _tolerant(self, table, row, write):
+        """Runs write(row), dropping any column Supabase says it doesn't have, so a schema that's behind the code
+        loses those values instead of the whole save. The missing columns are kept in bot_state "schema"."""
+        import re
+
+        row = _clean(row)
+        for _ in range(len(row) + 1):
+            try:
+                return write(row)
+            except Exception as e:
+                found = re.search(r"Could not find the '([^']+)' column", str(e))
+                if not found or found.group(1) not in row:
+                    raise
+                column = found.group(1)
+                row = {k: v for k, v in row.items() if k != column}
+                print(f"supabase: {table} has no column {column}; rerun sql/schema.sql. Saving without it.")
+                if f"{table}.{column}" not in self.missing:
+                    self.missing.add(f"{table}.{column}")
+                    try:
+                        self.set_state("schema", {"missing": sorted(self.missing), "ts": now().isoformat()})
+                    except Exception:
+                        pass
+        raise RuntimeError(f"could not save to {table}")
 
     def insert(self, table, row):
-        result = self.db.table(table).insert(_clean(row)).execute()
+        result = self._tolerant(table, row, lambda r: self.db.table(table).insert(r).execute())
         return result.data[0] if result.data else None
 
     def upsert(self, table, row, on_conflict):
         self.db.table(table).upsert(_clean(row), on_conflict=on_conflict).execute()
 
     def update(self, table, match, values):
-        query = self.db.table(table).update(_clean(values))
-        for k, v in match.items():
-            query = query.eq(k, v)
-        query.execute()
+        def write(r):
+            query = self.db.table(table).update(r)
+            for k, v in match.items():
+                query = query.eq(k, v)
+            return query.execute()
+
+        self._tolerant(table, values, write)
 
     def get_state(self, bot):
         rows = self.db.table("bot_state").select("state").eq("bot", bot).execute().data
@@ -49,7 +77,7 @@ class SupabaseStore:
     def set_state(self, bot, state):
         self.upsert("bot_state", {"bot": bot, "state": state, "updated_at": now()}, on_conflict="bot")
 
-    def rows(self, table, order="id", desc=False, limit=10_000):
+    def rows(self, table, order="id", desc=False, limit=100_000):
         out, page = [], 0
         while len(out) < limit:
             lo = page * 1000
@@ -104,7 +132,7 @@ class MemoryStore:
     def set_state(self, bot, state):
         self.state[bot] = json.loads(json.dumps(state, default=str))
 
-    def rows(self, table, order="id", desc=False, limit=10_000):
+    def rows(self, table, order="id", desc=False, limit=100_000):
         rows = sorted(self.tables.get(table, []), key=lambda r: r.get(order) or 0, reverse=desc)
         return rows[:limit]
 

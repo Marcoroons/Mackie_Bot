@@ -243,7 +243,7 @@ def pipeline(store):
     """How many strategies sit at each stage, for /pipeline and the page."""
     from .research.optimise import near_misses
 
-    trials = store.rows("research_trials", order="id", desc=True, limit=5000)
+    trials = store.rows("research_trials", order="id", desc=True)
     items = strategies(store)
     count = lambda st: sum(1 for s in items if s["status"] == st)  # noqa: E731
     ever = {s.get("trial_id") for s in items}
