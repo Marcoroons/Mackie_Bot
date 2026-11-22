@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 DATA_START = date(2016, 1, 1)  # Alpaca's minute history starts here
 
@@ -111,7 +111,33 @@ ENTRIES = {
          "move_pct": Setting("Minimum move (%)", 0.4, 0.1, 2.0, 0.1,
                              "How far the price must have moved from the open by then.")},
         natural_stop="the day's low so far (high, for a short)"),
+    "pair_reversion": Entry(
+        "Pair reversion",
+        "Two markets that move together drift apart today: buy the laggard, short the leader, wait for the gap to close.",
+        "Some markets normally move almost in step (gold and silver, a sector ETF and its biggest stock, two index "
+        "ETFs). When one runs ahead of the other during the day, it is usually one big order pushing one side, and "
+        "the gap tends to close before the bell. Each market is paired with the hedge market: if the market is down "
+        "more than the hedge since the open by the set distance, the rule buys it and shorts the same dollars of the "
+        "hedge (the mirror image when it is ahead). It profits when the gap closes, whichever way the market moves.",
+        {"stretch_pct": Setting("Gap between the two since the open (%)", 0.6, 0.2, 3.0, 0.1,
+                                "How far apart the two markets' moves since the open must be before the rule trades.")},
+        natural_stop="1% of the market's leg against it",
+        natural_target="the gap since the open closed back to zero"),
+    "residual_reversion": Entry(
+        "Residual reversion",
+        "Strip out the part of a stock's move its sector explains; trade the leftover when it stretches too far.",
+        "A stock moves partly because its sector moves and partly for its own reasons. The rule works out how much "
+        "the market usually moves with the hedge market (its beta, from the last 60 days), and takes the move since "
+        "the open that the hedge does not explain (the residual). A big residual is often one large order rather "
+        "than news, and tends to snap back within the day. The rule buys a stock that lags what its sector explains "
+        "and shorts beta-matched dollars of the hedge (the mirror image when it is ahead). This is the core of how "
+        "statistical-arbitrage desks trade.",
+        {"stretch_pct": Setting("Leftover move since the open (%)", 0.8, 0.2, 3.0, 0.1,
+                                "How large the move the hedge doesn't explain must be before the rule trades.")},
+        natural_stop="1% of the market's leg against it",
+        natural_target="the leftover move closed back to zero"),
 }
+PAIR_ENTRIES = ("pair_reversion", "residual_reversion")  # trade each market against `hedge`, two legs at once
 
 DIRECTIONS = {"long": "Buys only (profits when prices rise)", "short": "Shorts only (profits when prices fall)",
               "both": "Buys and shorts, whichever the rule signals"}
@@ -148,6 +174,9 @@ class DayStrategy(BaseModel):
                                    description="only buy above (short below) this many days' average close")
     min_prev_range_pct: float | None = Field(None, ge=0, le=10,
                                              description="only trade after a day whose high-low range was at least this %")
+    hedge: str | None = Field(None, description="pair and residual reversion only: the market every traded market is "
+                                                "paired against (e.g. XLK for AAPL, MSFT, NVDA; GLD for SLV); null for "
+                                                "every other entry")
     markets: list[str] = Field(default_factory=lambda: ["QQQ", "IWM", "DIA"],
                                description=f"up to {MAX_MARKETS} of: {', '.join(ALL_MARKETS)}")
     start: date = Field(date(2023, 1, 1), description="first day tested (2016 or later)")
@@ -170,6 +199,19 @@ class DayStrategy(BaseModel):
             raise ValueError(f"pick 1 to {MAX_MARKETS} markets")
         return v
 
+    @model_validator(mode="after")
+    def _check_hedge(self):
+        if self.entry not in PAIR_ENTRIES:
+            self.hedge = None  # only the two-legged rules use one
+            return self
+        h = (self.hedge or "").upper().strip()
+        if h not in ALL_MARKETS:
+            raise ValueError(f"{self.entry} needs a hedge market, one of {ALL_MARKETS}")
+        if h in self.markets:
+            raise ValueError(f"the hedge {h} can't also be one of the traded markets")
+        self.hedge = h
+        return self
+
     @field_validator("start")
     @classmethod
     def _check_start(cls, v):
@@ -185,7 +227,8 @@ class DayStrategy(BaseModel):
 
     def describe(self):
         e = ENTRIES[self.entry]
-        bits = [f"{e.title} ({', '.join(f'{ENTRIES[self.entry].settings[k].label.lower()} {v:g}' for k, v in self.settings().items())})",
+        bits = [f"{e.title} ({', '.join(f'{ENTRIES[self.entry].settings[k].label.lower()} {v:g}' for k, v in self.settings().items())})"
+                + (f" against {self.hedge}" if self.hedge else ""),
                 DIRECTIONS[self.direction].split(" (")[0].lower()]
         bits.append(f"stop {self.stop_pct:g}%" if self.stop_pct else f"stop at {e.natural_stop or '1%'}")
         bits.append({"r": f"target {self.target_value:g}x risk", "pct": f"target {self.target_value:g}%",

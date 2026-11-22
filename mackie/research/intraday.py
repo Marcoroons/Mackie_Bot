@@ -84,7 +84,8 @@ def strategy(recipe, cost_pct=COST_PCT):
 
 def markets(recipes):
     """Every market these recipes trade, plus SPY for the benchmark."""
-    return sorted({m for r in recipes for m in r.get("markets", [])} | {BENCH})
+    return sorted({m for r in recipes for m in r.get("markets", [])} | {r["hedge"] for r in recipes if r.get("hedge")}
+                  | {BENCH})
 
 
 def returns(recipe, days, cost_pct=COST_PCT):
@@ -152,7 +153,7 @@ def capacity(recipe, days, share=CAPACITY_SHARE):
     daily dollar volume (close x volume, summed over the 5-minute bars) of the least traded of its markets, in the
     validation years. Each market gets an equal slice of the account, so a trade is the account / number of markets.
     Shown only, not a rule. {"dollars": None, "note": ...} when the bars carry no volume."""
-    markets = recipe.get("markets") or []
+    markets = (recipe.get("markets") or []) + ([recipe["hedge"]] if recipe.get("hedge") else [])
     lo, hi = (pd.Timestamp(x) for x in VALIDATION)
     medians = {}
     for m in markets:
@@ -212,6 +213,11 @@ You build each strategy from fixed pieces:
 - timing: entries only between earliest_entry and latest_entry (HH:MM New York time); everything is sold at exit_time
 - day filters: min_gap_pct / max_gap_pct (size of the overnight gap), trend_days (buy only above, short only below
   that many days' average close), min_prev_range_pct (yesterday's high-low range); max_trades_per_day per market
+- hedge (pair_reversion and residual_reversion only, null otherwise): the market every traded market is paired
+  against. These two rules trade two legs at once (buy one, short the other), so they earn when a gap between related
+  markets closes, whichever way the market goes. Pick pairs with an economic link: a stock and its sector ETF (AAPL,
+  MSFT, NVDA against XLK; JPM against XLF; XOM against XLE), gold and silver (SLV against GLD), or two index ETFs (QQQ
+  against SPY). They pay costs on both legs, so the gap must be wide enough to cover twice the usual costs.
 - markets, 1 to 10 of: {"; ".join(f"{g}: {', '.join(s)}" for g, s in MARKETS.items())}
 
 Simulation: 5-minute bars since 2016; a signal is read at a bar's close and the trade enters at the next bar's open;

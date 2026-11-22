@@ -110,8 +110,13 @@ def day(recipe):
     sell = f"Sells at {stop}, or at {target}"
     sell += f", with a stop that follows the price up by {s.trail_pct:g}%" if s.trail_pct else ""
     sell += f", and closes anything still open at {s.exit_time} New York time, so nothing is held overnight."
+    buy = f"{e.title}: {e.explain}"
+    if s.hedge:
+        buy += (f" Here every market is paired against {s.hedge} ({NAMES.get(s.hedge, s.hedge)}): each trade buys one "
+                "and shorts the other at the same time.")
+        sell = sell.replace("Sells at", "Closes both legs at", 1)
     return {"markets": [{"ticker": t, "name": NAMES.get(t, t)} for t in s.markets],
-            "buy": f"{e.title}: {e.explain}", "sell": sell,
+            "buy": buy, "sell": sell,
             "size": "Each trade risks the same small slice of the account between entry and stop.",
             "cash": "Out of the market every night; the money waits as cash.",
             "when": f"Watches 5-minute prices and only opens trades between {s.earliest_entry} and {s.latest_entry} New York time.",

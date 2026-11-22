@@ -4,7 +4,7 @@ import pytest
 from daytrade_fakes import fake_bars
 
 from mackie.daytrade import engine
-from mackie.daytrade.spec import ENTRIES, DayStrategy
+from mackie.daytrade.spec import PAIR_ENTRIES, ENTRIES, DayStrategy
 
 
 def one_day(date, closes, prev_close=100.0):
@@ -45,10 +45,12 @@ def test_gap_fade_targets_previous_close_and_time_exit():
 def test_entries_all_run_and_exam_is_split_off():
     days = {s: engine.prepare(fake_bars(s, days=150)) for s in ("QQQ", "SPY")}
     for entry in ENTRIES:
-        r = engine.evaluate({"name": entry, "entry": entry, "markets": ["QQQ", "SPY"], "earliest_entry": "09:35"},
+        pair = entry in PAIR_ENTRIES  # two legs: QQQ traded against SPY
+        markets = {"markets": ["QQQ"], "hedge": "SPY"} if pair else {"markets": ["QQQ", "SPY"]}
+        r = engine.evaluate({"name": entry, "entry": entry, **markets, "earliest_entry": "09:35"},
                             days, include_exam=True)
         assert "error" not in r and r["exam_starts"] > r["period"][0]
-        assert set(r["by_market"]) == {"QQQ", "SPY"}
+        assert set(r["by_market"]) == ({"QQQ"} if pair else {"QQQ", "SPY"})
     assert "exam" not in engine.evaluate({"name": "x", "entry": "vwap_trend", "markets": ["QQQ"]}, days)
 
 
