@@ -124,6 +124,12 @@ def nightly(settings, store, broker=None):
             recheck(store, close)
         except Exception:
             print(f"sharpe recheck failed\n{traceback.format_exc(limit=3)}")
+        try:  # once: old winners that never reached the paper desk, re-tested on today's rules (research/backfill.py)
+            from .research.backfill import run as backfill
+
+            backfill(store, close, load_days=_minute_days(settings))
+        except Exception:
+            print(f"paper backfill failed\n{traceback.format_exc(limit=3)}")
         try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
             from .research.factory import paper_winners
             from .research.optimise import tune

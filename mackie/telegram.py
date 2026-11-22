@@ -101,8 +101,10 @@ class Bot:
             from .paper import pipeline
 
             p = pipeline(self.store)
+            waiting = (f" ({p['passed_not_on_paper']} of them passed before the paper desk existed and are re-tested on "
+                       "today's rules tonight)" if p["passed_not_on_paper"] else "")
             return self.reply(cid, f"Research: {p['tested']} strategies tested, {p['near_misses']} near-misses being "
-                                   f"optimised, {p['passed_research']} passed every test.\nPaper desk: {p['on_paper']} "
+                                   f"optimised, {p['passed_research']} passed every test{waiting}.\nPaper desk: {p['on_paper']} "
                                    f"running, {p['awaiting']} waiting for your decision, {p['graduated']} approved, "
                                    f"{p['retired']} retired.")
         if text == "/idea" or text.startswith("/idea "):
