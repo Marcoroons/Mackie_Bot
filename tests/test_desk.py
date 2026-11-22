@@ -131,3 +131,22 @@ def test_notify_falls_back_to_ntfy_without_details(monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC", "abc")
     assert notify_mod.notify("Trade", "short", detail="secret report", store=MemoryStore(verbose=False))
     assert posted[0].data == b"short"
+
+
+def test_desk_never_resends_old_reasoning_blocks():
+    """Saved thinking blocks are signed to the prompt they were made with; after a deploy the API rejects them
+    ("Invalid signature in thinking block"), so the chat drops them from finished turns."""
+    from mackie.daytrade.book import StrategyBook
+
+    store = MemoryStore(verbose=False)
+    StrategyBook(store).save_chat(desk.KEY, [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "hmm", "signature": "old"},
+                                          {"type": "text", "text": "hello"}]}])
+    fake = FakeClaude([[text("Still here.")]])
+    d = desk.Desk(settings(), FakeBroker(closes=closes()), store, fake)
+    assert d.talk("you there?") == "Still here."
+    sent = fake.requests[0]["messages"]
+    assert all(b.get("type") != "thinking" for m in sent if isinstance(m["content"], list) for b in m["content"])
+    assert sent[1]["content"] == [{"type": "text", "text": "hello"}]
+    assert all(b.get("type") != "thinking" for m in d.messages() for b in m["content"])

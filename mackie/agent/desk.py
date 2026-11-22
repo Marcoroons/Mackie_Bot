@@ -177,7 +177,7 @@ class Desk:
         spent = spent_today(self.store)
         if spent >= self.s.agent_daily_spend:
             return f"I've used today's Claude budget (${spent:.2f}), so I can't answer until tomorrow."
-        messages = self.messages()
+        messages = _without_thinking(self.messages())  # old reasoning is bound to the prompt it was made with
         start, failed = len(messages), False
         messages.append({"role": "user", "content": [
             {"type": "text", "text": f"<context>\n{self.context()}\n</context>"},
@@ -220,10 +220,28 @@ class Desk:
             messages.append({"role": "user", "content": results})
         if failed:  # an API error: keep the chat as it was, so it never ends on an unanswered turn
             messages = messages[:start]
-        self._save(messages)
+        self._save(_without_thinking(messages))
         self.store.insert("agent_runs", {"ts": now(), "kind": "chat", "status": "ok", "cost": round(cost, 4),
                                          "summary": f"chat ({source}): {text[:200]}", "tool_calls": calls})
         return reply
+
+
+THINKING = ("thinking", "redacted_thinking")
+
+
+def _without_thinking(messages):
+    """The chat without Claude's reasoning blocks from finished turns. The API signs each one to the exact system
+    prompt, tools and history it was made with, so after any deploy that changes those (or a fallback to another
+    model) a saved block is rejected with "Invalid signature in thinking block". Only a turn still waiting on tool
+    results needs its reasoning, and that never gets saved, so dropping them is always safe."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if m.get("role") == "assistant" and isinstance(c, list):
+            kept = [b for b in c if not (isinstance(b, dict) and b.get("type") in THINKING)]
+            m = {**m, "content": kept or [{"type": "text", "text": "(no reply)"}]}
+        out.append(m)
+    return out
 
 
 def _is_start(m):
