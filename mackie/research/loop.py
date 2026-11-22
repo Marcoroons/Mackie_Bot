@@ -11,16 +11,20 @@ Promotion rules (all in code, none up to Claude), cheapest first. The keys are w
 4. consistency: a positive return above cash (day: a positive return) in more than half of the calendar years of
    training and validation together (never the holdout).
 5. params: at most MAX_PARAMS (6) settings that could be tuned (engine.count_params, intraday.count_params).
-6. dsr: deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
-7. robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
-8. costs: at COST_STRESS (2x) the trading costs, the validation Sharpe still beats SPY's.
-9. monte_carlo (mackie/research/montecarlo.py): resampling the validation years, it beats SPY's Sharpe in at least
+6. prop: a prop-firm account fails you on one bad day (PROP_DAILY_LOSS, 5%) or a deep drop (PROP_MAX_DRAWDOWN, 10% from
+   the high). Over training and validation, on the return above cash (a prop account pays no interest), the size
+   that keeps the worst day and the worst drop inside PROP_BUFFER (80%) of those limits must still earn
+   MIN_EDGE_OVER_CASH (4%) a year in the validation years.
+7. dsr: deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
+8. robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
+9. costs: at COST_STRESS (2x) the trading costs, the validation Sharpe still beats SPY's.
+10. monte_carlo (mackie/research/montecarlo.py): resampling the validation years, it beats SPY's Sharpe in at least
    80% of runs; a day trade must also still make money without its best 5% of trades.
-10. downturn (mackie/research/downturns.py): in every past sell-off inside its tested years, it lost no more than
+11. downturn (mackie/research/downturns.py): in every past sell-off inside its tested years, it lost no more than
     SPY over the same dates.
-11. holdout: then, once only, promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
+12. holdout: then, once only, promoted if its Sharpe beats SPY's and it grows more than SPY at SPY's risk.
 
-Each trial also keeps the numbers behind rules 2-5 and 8 (t["checks"]) and a capacity estimate (t["capacity"],
+Each trial also keeps the numbers behind rules 2-6 and 9 (t["checks"]) and a capacity estimate (t["capacity"],
 shown only, never a rule: the dollars it could run before its average trade is over 1% of a market's median daily
 dollar volume; None for swing strategies, whose daily history has no volume).
 
@@ -40,6 +44,9 @@ MIN_EDGE_OVER_CASH = 0.04  # a year, above cash (day trades: growth itself)
 WALK_FORWARD_KEEP = 0.5    # validation Sharpe must be at least this share of the training Sharpe
 MAX_PARAMS = 6
 COST_STRESS = 2.0          # the cost test runs the validation years at this multiple of the usual costs
+PROP_DAILY_LOSS = 0.05     # a typical prop-firm daily loss limit, as a share of the account
+PROP_MAX_DRAWDOWN = 0.10   # a typical prop-firm maximum loss, measured here from the high (the stricter, trailing kind)
+PROP_BUFFER = 0.8          # stay inside 80% of each limit, so one day worse than history doesn't end the account
 
 
 def _dsr(validation, n_trials, spread):
@@ -54,7 +61,7 @@ def _beats_spy(v):
 
 
 def why_failed(t):
-    """Which rule a trial failed: no_result, validation, money, walk_forward, consistency, params, dsr, robust,
+    """Which rule a trial failed: no_result, validation, money, walk_forward, consistency, params, prop, dsr, robust,
     costs, monte_carlo, downturn, holdout or upgrade (None if it was promoted). New trials always carry failed_at;
     the fallback below is for trials saved before it existed."""
     if t.get("failed_at") or t.get("status") == "promoted":
@@ -114,6 +121,40 @@ def costs(recipe, data, lab=engine):
             "passed": bool(v) and v["sharpe"] > v["spy_sharpe"]}
 
 
+def _drop(x):
+    equity = (1 + x).cumprod()
+    return float(-(equity / equity.cummax() - 1).min())
+
+
+def prop(t, data, lab=engine):
+    """The largest size (at most the strategy's own) that keeps the worst day and the worst drop of training and
+    validation inside PROP_BUFFER of a prop firm's limits, and what the validation years earn at that size.
+    Measured on the return above cash, because a prop account pays no interest on idle money."""
+    from .downturns import _series  # the strategy's own daily returns, from its first trade
+
+    net, _, _, first = _series(t, data, lab)
+    x = net.loc[first:lab.VALIDATION[1]] if first is not None else net.iloc[:0]
+    if lab is engine:
+        cash = data[engine.CASH].pct_change(fill_method=None).fillna(0.0)
+        x = x - cash.reindex(x.index).fillna(0.0)
+    limits = {"daily_limit": PROP_DAILY_LOSS, "drawdown_limit": PROP_MAX_DRAWDOWN, "buffer": PROP_BUFFER,
+              "need": MIN_EDGE_OVER_CASH}
+    if len(x) < 60:
+        return {**limits, "size": 0.0, "edge": None, "passed": False}
+    worst_day, worst_drop = float(-x.min()), _drop(x)
+    size = 1.0 if worst_day <= 0 else min(1.0, PROP_BUFFER * PROP_DAILY_LOSS / worst_day)
+    if _drop(size * x) > PROP_BUFFER * PROP_MAX_DRAWDOWN:  # a drop doesn't shrink exactly in step with size
+        lo, hi = 0.0, size
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if _drop(mid * x) <= PROP_BUFFER * PROP_MAX_DRAWDOWN else (lo, mid)
+        size = lo
+    v = x.loc[lab.VALIDATION[0]:lab.VALIDATION[1]]
+    edge = float((1 + size * v).prod() ** (252 / len(v)) - 1) if len(v) else None
+    return {**limits, "worst_day": worst_day, "worst_drop": worst_drop, "size": size, "edge": edge,
+            "passed": edge is not None and edge >= MIN_EDGE_OVER_CASH}
+
+
 def gates(t, data, lab=engine, years=None):
     """Every rule before the holdout, cheapest first. Needs t["recipe"], t["train"], t["validation"] and t["dsr"];
     `years` is the evaluation's yearly returns. Fills t["checks"] (and t["monte_carlo"], t["downturns"] when
@@ -128,6 +169,9 @@ def gates(t, data, lab=engine, years=None):
     for rule in ("money", "walk_forward", "consistency", "params"):
         if not c[rule]["passed"]:
             return rule
+    c["prop"] = prop(t, data, lab)
+    if not c["prop"]["passed"]:
+        return "prop"
     if (t.get("dsr") or 0) < MIN_DSR:
         return "dsr"
     if not _robust(t["recipe"], data, v["sharpe"], lab):

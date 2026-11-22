@@ -8,7 +8,8 @@ stop checked before target, everything sold by the exit time, nothing held overn
 The years are split like the daily research, and the same rules decide (mackie/research/loop.py, gates):
 - training 2016-2021: full results shown to Claude
 - validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) with at least MIN_TRADES trades;
-  growth at least 4% a year (no cash to beat: nothing is held overnight); at least half the training Sharpe;
+  growth at least 4% a year (no cash to beat: nothing is held overnight), also at a size inside prop-firm loss
+  limits; at least half the training Sharpe;
   a positive return in more than half of the years 2016-2023; at most 6 tunable settings (count_params); the
   deflated Sharpe after counting every day-trade strategy tried; the 20% nudge test; still beating SPY at twice
   COST_PCT; then Monte Carlo and the sell-offs
@@ -235,6 +236,9 @@ How to work:
   more than half of the years 2016-2023, still beat SPY at double the costs, and have at most 6 tunable settings
   (the entry rule's settings, each stop or day filter switched on, target_value unless the target is "natural",
   and each time or trades-per-day limit moved from its default).
+- Prop-firm limits: sized to keep its worst day under 4% and its worst drop under 8% of the account (80% of a prop
+  firm's 5% daily and 10% total limits) over 2016-2023, it must still grow 4% a year in validation. Tight stops and
+  steady wins fit this; a strategy that loses big on some days doesn't.
 - Write short notes on what you've learned, for your next round."""
 
 FOCUS = [

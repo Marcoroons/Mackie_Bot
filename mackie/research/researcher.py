@@ -43,6 +43,9 @@ How to work:
   half of the years 1995-2019; and at most 6 tunable settings (each signal's params, one weight per extra signal,
   regime_days, target_vol, leverage above 1x). After the nudge test it must still beat SPY at double trading costs,
   so fast-trading strategies need a big edge. Simple strategies with few settings pass most often.
+- Prop-firm limits: a prop account is closed after a 5% day or a 10% drop from the high. Code finds the size that
+  keeps the worst day and worst drop of 1995-2019 inside 80% of those, and at that size the strategy must still
+  earn 4% a year above cash in validation. Leverage that only adds jumpiness doesn't help; a smooth edge does.
 - Write short notes on what you've learned, for your next round."""
 
 
