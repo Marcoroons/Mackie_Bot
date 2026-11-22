@@ -2,6 +2,7 @@
 
     python -m mackie research                # one round of Claude strategy research
     python -m mackie worker                  # always-on runner for Railway: snapshots, Claude, nightly research
+    python -m mackie watchdog                # alerts on Telegram if the worker, research or deploy went quiet
 """
 import argparse
 
@@ -12,13 +13,21 @@ from .store import make_store
 
 def main():
     parser = argparse.ArgumentParser(prog="mackie")
-    parser.add_argument("command", choices=["research", "worker"])
+    parser.add_argument("command", choices=["research", "worker", "watchdog"])
     parser.add_argument("--per-round", type=int, default=8, help="research: recipes Claude proposes per round")
     parser.add_argument("--skip-if-worker", action="store_true",
                         help="do nothing if an always-on worker is running (used by GitHub's schedule)")
     args = parser.parse_args()
 
     settings = Settings()
+    if args.command == "watchdog":  # GitHub Actions, hourly: only needs Supabase and Telegram
+        import os
+
+        from .watchdog import check
+
+        main_commit = {"sha": os.environ.get("MAIN_SHA"), "time": os.environ.get("MAIN_TIME")}
+        print(check(make_store(settings), main=main_commit if main_commit["sha"] else None))
+        return
     settings.check()
     broker, store = AlpacaBroker(settings), make_store(settings)
 

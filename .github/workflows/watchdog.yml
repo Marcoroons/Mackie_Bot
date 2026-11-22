@@ -1,0 +1,34 @@
+# Hourly check from outside Railway (mackie/watchdog.py): tells marco on Telegram if the worker stopped, research
+# went quiet, Supabase is behind the code, or Railway runs older code than main. About 1 minute a run, ~720
+# Actions minutes a month. Needs repo secrets SUPABASE_URL, SUPABASE_SERVICE_KEY and TELEGRAM_BOT_TOKEN.
+name: Watchdog
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: watchdog
+  cancel-in-progress: true
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          export MAIN_TIME="$(git log -1 --format=%cI)"
+          python -m mackie watchdog
