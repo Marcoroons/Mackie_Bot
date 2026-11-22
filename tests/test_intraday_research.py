@@ -140,6 +140,9 @@ def test_factory_sends_day_trade_requests_and_scores_them_on_minute_bars(days, m
 
     # The next batch shows Claude the day-trade results (and its own notes) only in the day-trade requests
     batches.created.clear()
+    assert factory.submit(store, settings(research_per_day=300), client) is None  # one batch a day, even on a rerun
+    st = store.get_state(factory.STATE)
+    store.set_state(factory.STATE, {**st, "submitted_day": "2000-01-01"})  # the next night
     factory.submit(store, settings(research_per_day=300), client)
     reqs = batches.created[0]
     day_board = next(r for r in reqs if r["custom_id"].startswith("day-"))["params"]["system"][1]["text"]

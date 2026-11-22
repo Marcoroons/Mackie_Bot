@@ -9,7 +9,9 @@ Claude decides what to trade, which way, how much and where the stop goes. Every
 which Claude can't change, and is sent with a stop and target that live at Alpaca. A daily spend cap stops Claude
 calling the API once it has cost AGENT_DAILY_SPEND dollars today; the stops keep protecting positions after that.
 """
+import functools
 import json
+import threading
 import traceback
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -136,6 +138,20 @@ def spent_today(store, desk=None):
     """Claude spend today (ET day), for one desk or all of them. Chat counts toward the stocks desk."""
     runs = store.recent("agent_runs", since=et_day_start())
     return round(sum(float(r.get("cost") or 0) for r in runs if desk is None or (r.get("desk") or "stocks") == desk), 4)
+
+
+DESK_LOCK = threading.RLock()
+
+
+def one_at_a_time(fn):
+    """The worker, the app and Telegram are threads in one process, and each can start the desk. Two runs at once
+    each read bot_state, act, and write it back, so one could erase the other's record of a position (its stop,
+    or that it's a day trade to sell at 15:50). Everything that acts for the desk waits its turn here."""
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with DESK_LOCK:
+            return fn(*args, **kwargs)
+    return locked
 
 
 class ClaudeTrader:
@@ -307,6 +323,7 @@ class ClaudeTrader:
         return {"done": False, "sent_for_approval": True, "proposal_id": row and row.get("id"), "preview": why,
                 "expires_at_et": expires.astimezone(ET).strftime("%H:%M")}
 
+    @one_at_a_time
     def decide(self, proposal_id, approve, note=""):
         """marco's answer to a proposal. Approving re-checks the safety net at today's price, then trades."""
         p = next((x for x in proposals(self.store, limit=500) if x.get("id") == proposal_id), None)
@@ -366,6 +383,7 @@ class ClaudeTrader:
                           f"\n\n{a.get('report') or a['reason']}", store=self.store)
         return {"done": True, "qty": qty, "price": price, "stop": round(stop, 2), "target": round(target, 2), "note": why}
 
+    @one_at_a_time
     def close(self, symbol, reason, run_id=None):
         from ..executor import PREFIX, sleeve_qty
 
@@ -420,6 +438,7 @@ class ClaudeTrader:
 
     # One run
 
+    @one_at_a_time
     def run(self, kind="check"):
         """Let Claude look and act. Saves the run (what it did, why, and what it cost) to agent_runs."""
         spent = spent_today(self.store, self.DESK)
@@ -518,6 +537,7 @@ def _time(v):
     return v if v.tzinfo else v.replace(tzinfo=ZoneInfo("UTC"))
 
 
+@one_at_a_time
 def close_day_trades(settings, broker, store, t=None):
     """At 15:50 ET the code sells Claude's day trades, so nothing meant for one day is held overnight."""
     t = (t or now()).astimezone(ET)
@@ -549,6 +569,7 @@ def due(settings, store, is_open, t=None):
     return None
 
 
+@one_at_a_time
 def run_due(settings, broker, store, client=None, t=None):
     """Called by the worker every loop. Runs whatever is due and records it in bot_state "claude"."""
     is_open = broker.clock()["is_open"]

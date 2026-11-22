@@ -266,3 +266,41 @@ def test_worker_runs_the_executor_after_the_open_and_alerts_on_repeated_failure(
     assert "executor" in worker.step(settings(), broker, store, state, clock=T.replace(minute=2))
     assert sent[-1] == "Working again: Approved strategies trading (executor)" and broker.orders
     assert "executor" not in worker.step(settings(), broker, store, state, clock=T.replace(minute=3))
+
+
+def test_a_rebalance_that_dies_halfway_does_not_resend_filled_orders(close):
+    class Flaky(MemoryStore):
+        fail_on = None  # the nth save of the ledger raises, as when Supabase drops out mid-rebalance
+
+        def set_state(self, bot, state):
+            if bot == executor.STATE and state.get("pending"):
+                self.saves = getattr(self, "saves", 0) + 1
+                if self.saves == self.fail_on:
+                    raise ConnectionError("supabase went away")
+            super().set_state(bot, state)
+
+    store, broker = Flaky(verbose=False), FakeBroker()
+    desk(store, (1, RECIPE))
+    store.set_state("allocation", {"weights": {"1": 1.0}, "cash": 0.0, "reasons": {}})
+    want = expected(RECIPE, close, 50_000)
+    assert len(want) >= 2
+    store.fail_on = 2  # the second order reaches the broker, then the ledger save fails
+    with pytest.raises(ConnectionError):
+        executor.run_due(settings(), broker, store, lambda: close, T)
+    assert len(broker.orders) == 2 and len(executor.sleeve_qty(executor.book(store))) == 1
+    store.fail_on = None
+    out = executor.run_due(settings(), broker, store, lambda: close, T)  # the retry
+    assert len(broker.orders) == len(want)  # nothing sent twice
+    assert executor.sleeve_qty(executor.book(store)) == want and len(out["orders"]) == len(want) - 1
+    assert {o[1]: o[3] for o in broker.orders} == want
+
+
+def test_a_decision_made_during_the_nightly_paper_update_is_kept():
+    from mackie import paper
+
+    saved = [{"id": 1, "status": "graduated", "decided": "2026-11-23T06:01:00", "note": "ok"},
+             {"id": 2, "status": "paper"}, {"id": 3, "status": "paper", "name": "added by tonight's batch"}]
+    ours = [{"id": 1, "status": "awaiting", "stats": {"growth": 0.1}}, {"id": 2, "status": "retired", "reason": "fell"}]
+    merged = {s["id"]: s for s in paper._merge(saved, ours)}
+    assert merged[1]["status"] == "graduated" and merged[1]["stats"] == {"growth": 0.1} and merged[1]["note"] == "ok"
+    assert merged[2]["status"] == "retired" and merged[3]["name"] == "added by tonight's batch"

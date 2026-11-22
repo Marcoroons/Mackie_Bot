@@ -223,9 +223,20 @@ def targets(store, close, today, sleeve_equity, alloc):
 
 # One run
 
-def _cid(ids, sym, t, n):
+def _cid(ids, sym, day, n):
+    """The same order on the same day always gets the same id (n: 0, or 1 for the second half of a flip), so a
+    rebalance run again after a crash can tell what it already sent."""
     tag = "_".join(sorted(ids, key=lambda x: int(x) if str(x).isdigit() else 0))[:40] or "0"
-    return f"{PREFIX}{tag}-{sym}-{t:%Y%m%d%H%M%S}-{n}"
+    return f"{PREFIX}{tag}-{sym}-{day:%Y%m%d}-{n}"
+
+
+def _sent_before(broker, cid):
+    """The order with this id if the broker already has it, else None."""
+    try:
+        o = broker.order_by_client_id(cid)
+    except Exception:  # Alpaca answers "not found" with an error
+        return None
+    return o if o and o.get("client_order_id") == cid else None
 
 
 def run(settings, broker, store, close, t=None):
@@ -267,6 +278,8 @@ def run(settings, broker, store, close, t=None):
         notes.append(f"total invested cut to {cap:.0%} of the sleeve (market stress cap)")
 
     risk = RiskManager(settings, account, store.peak_equity())
+    retry = int((b.get("tries") or {}).get(today.isoformat(), 0)) > 1
+    recorded = list((b.get("sent") or {}).get(today.isoformat(), []))  # order ids already in the ledger today
     floor = max(MIN_ORDER, MIN_ORDER_PCT * sleeve_eq)
     desk = desk_view(store, positions)
     buying = float(account.get("buying_power") or 0)
@@ -305,7 +318,7 @@ def run(settings, broker, store, close, t=None):
                     continue
         steps = [0.0, new] if have * new < 0 else [new]  # flip long to short (or back) in two orders
         owners = parts.get(sym) or {}
-        for step_to in steps:
+        for n, step_to in enumerate(steps):
             delta = step_to - float(b["positions"].get(sym, {}).get("qty") or 0)
             if abs(delta) < 1e-9:
                 continue
@@ -314,7 +327,9 @@ def run(settings, broker, store, close, t=None):
                 skipped.append(f"{sym}: not enough buying power")
                 break
             side = "buy" if delta > 0 else "sell"
-            cid = _cid(owners or b["owners"].get(sym, {}), sym, t, len(orders))
+            cid = _cid(owners or b["owners"].get(sym, {}), sym, today, n)
+            if cid in recorded:  # sent and counted earlier today (this is a retry): one order per symbol a day
+                continue
             backtest_price = float(hist[sym].dropna().iloc[-1]) if hist is not None and sym in hist else None
             details = {"strategies": {k: round(v, 2) for k, v in owners.items()}, "target": round(goal.get(sym, 0.0), 2),
                        "intended_price": price, "backtest_price": backtest_price, "from_qty": step_to - delta,
@@ -323,7 +338,16 @@ def run(settings, broker, store, close, t=None):
                    "reason": "strategy rebalance: " + ", ".join(f"#{k}" for k in owners) if owners else "strategy rebalance: exit",
                    "details": details}
             try:
-                order = broker.market_order(sym, side, qty=abs(delta), client_order_id=cid)
+                # A retry (an earlier try today died after the order went out but before the ledger was saved):
+                # take the order already at the broker, at the size it was sent, instead of sending it again.
+                order = _sent_before(broker, cid) if retry else None
+                if order:
+                    side = "buy" if "buy" in str(order.get("side")).lower() else "sell"
+                    delta = (1 if side == "buy" else -1) * float(order.get("qty") or abs(delta))
+                    adds = abs(float(b["positions"].get(sym, {}).get("qty") or 0) + delta) > abs(
+                        float(b["positions"].get(sym, {}).get("qty") or 0))
+                else:
+                    order = broker.market_order(sym, side, qty=abs(delta), client_order_id=cid)
             except Exception as e:  # one refused order shouldn't stop the others
                 store.insert("orders", {**row, "status": "rejected", "qty": abs(delta), "client_order_id": cid,
                                         "details": {**details, "error": str(e)[:300]}})
@@ -334,12 +358,19 @@ def run(settings, broker, store, close, t=None):
             pos = b["positions"].setdefault(sym, {"qty": 0.0, "price": price})
             pos["qty"], pos["price"] = float(pos["qty"]) + delta, price
             b["cash"] = float(b["cash"]) - delta * price
-            store.insert("orders", {**row, **order, "side": side, "client_order_id": cid, "details": details})
             b["pending"].append({"cid": cid, "symbol": sym, "qty": delta, "price": price, "details": details,
                                  "ts": t.isoformat()})
             orders.append({"symbol": sym, "side": side, "qty": abs(delta), "price": price, "cid": cid})
             if abs(pos["qty"]) < 1e-9:
                 b["positions"].pop(sym, None)
+            recorded.append(cid)
+            b["sent"] = {today.isoformat(): recorded}
+            save(store, b)  # after every order, so a crash here can't lose more than the order in flight
+            try:  # the orders table is a record for the app; the ledger above is what trading relies on
+                sent = {k: v for k, v in order.items() if k not in ("filled_qty", "filled_avg_price")}
+                store.insert("orders", {**row, **sent, "side": side, "client_order_id": cid, "details": details})
+            except Exception as e:
+                print(f"executor: order {cid} sent but not saved to the orders table ({e})")
     for sym in set(goal) | set(b["owners"]):
         if goal.get(sym) and parts.get(sym):
             tot = sum(abs(v) for v in parts[sym].values())

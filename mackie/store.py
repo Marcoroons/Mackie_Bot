@@ -3,6 +3,7 @@
 Without SUPABASE_URL / SUPABASE_SERVICE_KEY it falls back to printing, so the worker can be tried locally.
 """
 import json
+import math
 from datetime import datetime, timezone
 
 
@@ -10,8 +11,22 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def _safe(v):
+    """A value Supabase can store: dates as text, and NaN or infinity as blank. One "not a number" anywhere in a
+    row (a correlation over days with no trades, say) makes Supabase refuse the whole save."""
+    if isinstance(v, datetime):
+        return v.isoformat()
+    if isinstance(v, float):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {k: _safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_safe(x) for x in v]
+    return v
+
+
 def _clean(row):
-    return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items()}
+    return {k: _safe(v) for k, v in row.items()}
 
 
 def _as_time(v):
@@ -130,7 +145,7 @@ class MemoryStore:
         return json.loads(json.dumps(self.state.get(bot, {})))
 
     def set_state(self, bot, state):
-        self.state[bot] = json.loads(json.dumps(state, default=str))
+        self.state[bot] = json.loads(json.dumps(_safe(state), default=str))
 
     def rows(self, table, order="id", desc=False, limit=100_000):
         rows = sorted(self.tables.get(table, []), key=lambda r: r.get(order) or 0, reverse=desc)

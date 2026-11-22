@@ -8,3 +8,4 @@ python-dotenv>=1.2
 yfinance>=1.7
 fastapi>=0.115
 uvicorn>=0.32
+psycopg[binary]>=3.1

@@ -60,6 +60,8 @@ def submit(store, settings, client=None):
     if state.get("batch_id") and not _stuck(store, state):
         return None
     state = store.get_state(STATE)
+    if state.get("submitted_day") == now().date().isoformat():
+        return None  # tonight's batch already went (the nightly job can run twice after a redeploy)
     client = client or anthropic.Anthropic(api_key=settings.anthropic_key)
     per_day = max(int(settings.research_per_day), 1)
     n = max(1, math.ceil(per_day / PER_REQUEST))
@@ -130,7 +132,8 @@ def submit(store, settings, client=None):
     misses += day_misses + looked
     batch = client.messages.batches.create(requests=requests)
     marco_ideas.mark_sent(store, [i["id"] for i in suggested], batch.id)
-    store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(), "model": settings.research_model,
+    store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(),
+                            "submitted_day": now().date().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
                             "parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "swing"},
                             "day_parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "day"}})
@@ -146,7 +149,7 @@ def _stuck(store, state):
     sent = state.get("submitted")
     if sent and now() - datetime.fromisoformat(sent) < timedelta(hours=STUCK_HOURS):
         return False
-    rest = {k: v for k, v in state.items() if k not in ("batch_id", "submitted", "last_poll", "parents", "day_parents")}
+    rest = {k: v for k, v in state.items() if k not in ("batch_id", "submitted", "submitted_day", "last_poll", "parents", "day_parents")}
     dropped = {"batch_id": state["batch_id"], "submitted": sent, "dropped": now().isoformat(),
                "error": state.get("collect_error")}
     store.set_state(STATE, {**rest, "collect_error": None, "dropped": dropped})
@@ -222,8 +225,12 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
                                                  "cost": round(cost["swing"], 4)})
     new_day = []
     if days is not None:
-        new_day = score(store, days, recipes["day"], {**info, "notes": (DAY_NOTE + "\n\n".join(notes["day"]))[:6000],
-                                                      "cost": round(cost["day"], 4)}, kind="day")
+        try:  # the swing half is already saved: a day-trade failure must not leave the batch half collected
+            new_day = score(store, days, recipes["day"], {**info, "notes": (DAY_NOTE + "\n\n".join(notes["day"]))[:6000],
+                                                          "cost": round(cost["day"], 4)}, kind="day")
+        except Exception as e:
+            day_error = f"{type(e).__name__}: {e}"[:200]
+            print(f"research factory: day-trade scoring failed ({day_error})")
     everything = new + new_day
     promoted = paper_winners(store, settings, everything)
     total = cost["swing"] + cost["day"]
@@ -236,7 +243,7 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
             "failed_requests": failed, "improved": sum(1 for x in everything if x.get("parent_id")),
             "day_tested": len(new_day), "day_error": day_error,
             "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"), "cost": round(total, 4)}
-    store.set_state(STATE, {"today": today, "last": last})
+    store.set_state(STATE, {"today": today, "last": last, "submitted_day": state.get("submitted_day")})
     from ..watchdog import send_digest
 
     send_digest(store, everything, last)  # what was tested and where it stopped, on Telegram (no Claude spend)
@@ -266,6 +273,20 @@ def paper_winners(store, settings, new):
 
     shadows(store, new)  # failed only Monte Carlo or downturns: run on paper as a shadow, to check those rules
     return promoted
+
+
+def adopt_orphans(store, settings):
+    """Puts on paper any promoted trial that isn't there. A collect cut short after a trial was saved (a redeploy,
+    a failed save further on) never reached paper_winners, and the retry skips the trial as already tested. Kinds
+    whose one-off re-test (backfill.py) hasn't run yet are left to it. Returns the trials adopted."""
+    from ..paper import strategies
+    from .backfill import DONE as BACKFILL
+
+    retested = store.get_state(BACKFILL) or {}
+    on_desk = {s.get("trial_id") for s in strategies(store)}
+    orphans = [t for t in store.rows("research_trials") if t.get("status") == "promoted" and t.get("id")
+               and t["id"] not in on_desk and retested.get(kind_of(t))]
+    return paper_winners(store, settings, orphans) if orphans else []
 
 
 def describe(recipe):
