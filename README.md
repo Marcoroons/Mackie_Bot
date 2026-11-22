@@ -15,7 +15,7 @@ Not financial advice. This trades a paper account; nothing here should touch rea
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase > Project Settings > API (use the `service_role` key) | Railway (and GitHub secrets) |
 | `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | Railway (and GitHub secrets) |
 | `DASHBOARD_PASSWORD` | Make one up | Railway (the web app's login) |
-| `TELEGRAM_BOT_TOKEN` (optional) | @BotFather in Telegram | Railway |
+| `TELEGRAM_BOT_TOKEN` | @BotFather in Telegram | Railway, and GitHub secrets (so the hourly watchdog can message you) |
 
 Alpaca's free plan covers price data and news, so no separate news or price API is needed.
 
@@ -23,7 +23,7 @@ Alpaca's free plan covers price data and news, so no separate news or price API 
 
 1. **Supabase:** create a project, open SQL Editor, paste all of [`sql/schema.sql`](sql/schema.sql), and run it.
 2. **Railway and Vercel:** see "The web app" below. The Railway service runs the worker, the API and the Telegram bot.
-3. **GitHub secrets** (optional): Settings > Secrets and variables > Actions. Add the Alpaca, Supabase and Anthropic keys if you want the research workflow (below) to run when the worker is down.
+3. **GitHub secrets:** Settings > Secrets and variables > Actions. Add `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `TELEGRAM_BOT_TOKEN` for the hourly watchdog (see **Watchdog** below), which tells you when the worker, research or a deploy has gone quiet. Add the Alpaca and Anthropic keys too if you want the manual research workflow to work when the worker is down.
 
 **Claude strategy research:** every night (and whenever you run Actions > Strategy research), Claude reads the results so far and proposes new ETF strategies built from tested pieces: trend, momentum (long the leaders, short the laggards), dip-buying, breakouts, a market filter, volatility targeting, leverage up to 3x and shorting. Each one is backtested with trading costs, margin interest and borrow fees. Claude sees full results for 1995-2012, only a summary for 2013-2019, and never 2020 to today. Code, not Claude, decides what gets promoted (see **Research rules** below): it must beat SPY's Sharpe in 2013-2019, earn real money above cash, hold up out of sample, make money most years, have few settings, still earn at a size that fits prop-firm loss limits, pass a deflated-Sharpe test that counts every strategy tried, survive its settings being nudged 20% either way and double trading costs, pass the Monte Carlo and sell-off tests, and then beat SPY once on 2020 to today. One round is one Claude call. Options aren't in the loop yet: Alpaca's free options history only starts in 2024.
 
@@ -49,8 +49,9 @@ What the worker does:
 - **Market closed:** records an account snapshot every 30 minutes.
 - **Every night after 06:00 UTC** (`RESEARCH_HOUR_UTC`): scores the paper desk, works out the approved strategies' allocation, tunes near-misses, updates the Claude desk scoreboard and sends the research factory's batch (below).
 - **First check after the open:** the approved swing strategies' daily rebalance (below).
+- **Every hour:** the watchdog (below) looks for things that have gone quiet.
 
-While the worker is running, GitHub's scheduled research run sees its heartbeat and skips itself.
+While the worker is running, a manually started GitHub research run sees its heartbeat and skips itself.
 
 ## Claude as the trader
 
@@ -73,7 +74,9 @@ Claude sizes each trade itself, inside a safety net in `mackie/risk.py` (`AgentG
 2. On Railway, add `TELEGRAM_BOT_TOKEN` (that token) and redeploy.
 3. Open your new bot in Telegram and send `/start your-app-password` (your `DASHBOARD_PASSWORD`). Only that chat is listened to; everyone else is ignored.
 
-Then just write to it like a trading partner. Commands: `/status` (account, positions, the 3-month test, what's running), `/report` (the latest daily report), `/pipeline` (strategies at each stage), `/pause` and `/resume` (stop or allow new trades), `/check` (look at the market now), `/idea <text>` (a strategy idea for tonight's research), `/new` (fresh conversation). You get a message for each trade Claude opens or closes, with the report, and the daily review after the close.
+Then just write to it like a trading partner. The desk chat can see research too: it looks up what has been tested and what passed (`research_status`), lists its own trades with profit and loss (`my_trades`), and sends an idea you agree on to tonight's research batch (`send_to_research`). Playbook strategies agreed in the chat are judgement rules; they are only backtested once sent to research.
+
+ Commands: `/status` (account, positions, the 3-month test, what's running), `/report` (the latest daily report), `/pipeline` (strategies at each stage), `/pause` and `/resume` (stop or allow new trades), `/check` (look at the market now), `/idea <text>` (a strategy idea for tonight's research), `/new` (fresh conversation). You get a message for each trade Claude opens or closes, with the report, and the daily review after the close.
 
 **On your phone.** Open the Vercel address in Safari or Chrome and choose Add to Home Screen. Mackie then opens like an app, straight to the Claude page. Telegram (above) is the best way to get alerts. Without it, alerts can go to the free [ntfy](https://ntfy.sh) app: subscribe to a long random topic name, then add `NTFY_TOPIC` (that name) and `APP_URL` (your Vercel address) on Railway. ntfy alerts never include trade details, because anyone who knows the topic name can read them.
 
@@ -104,11 +107,23 @@ Claude runs one desk with its own paper account, safety net, journal and daily s
 
 **Health alerts** (`mackie/health.py`, bot_state `health`). When the same job fails twice in a row (the Claude desk run, sending or collecting the research batch, the paper desk update, the executor), Telegram gets one message with the error's first line, and one more when it works again. At most one failure alert per job every 6 hours; a recovery message is only sent after an alert.
 
+**Watchdog** (`mackie/watchdog.py`, bot_state `watchdog`). Health alerts only fire when something crashes. The watchdog catches things that break by going quiet, which is how research stalled for days in November 2026 without anyone noticing. All in code, no Claude spend. It alerts when:
+- the Railway worker hasn't checked in for 30 minutes;
+- no research batch has been tested for 30 hours (with the waiting batch's error, if there is one);
+- Railway is running a different commit from the latest on main 45 minutes after a merge (a failed or paused deploy; the worker records `RAILWAY_GIT_COMMIT_SHA`);
+- Supabase is missing columns the code saves (`sql/schema.sql` not rerun; bot_state `schema` lists them).
+
+Each problem gets one message when it starts, a reminder every 24 hours while it lasts, and a "fixed" message when it clears. The worker runs it every hour, and so does GitHub Actions (`.github/workflows/watchdog.yml`, about 720 Actions minutes a month), so a dead worker or an old deploy is still reported. The GitHub run needs the `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `TELEGRAM_BOT_TOKEN` secrets.
+
+**Missing columns don't stop saves** (`mackie/store.py`). When Supabase says a column doesn't exist, the save is retried without it, so a database that's behind the code loses those values instead of the whole row. The watchdog and `/status` say which columns to add.
+
 **Where the money comes from** (Home). The account's growth today, this month and since the first snapshot against SPY, split into the Claude desk and each approved strategy (from the ledger; the desk's part is the account's change minus the strategies'), with each part's share of the account and the allocation's reasons. The same split is one line in the daily report and in `/status`.
 
 **Loss limits** agreed on 2026-11-18: each trade risks at most 1% of equity (`RISK_PER_TRADE`), all new trades stop after a 7% fall from the peak (`MAX_DRAWDOWN`), and after a 2% loss in a day (`DAILY_LOSS_LIMIT`). All three can be changed in Settings.
 
-**Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 300, model `RESEARCH_MODEL`). The batch is requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies go to the paper desk (below), and you get a Telegram message.
+**Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 300, model `RESEARCH_MODEL`). The batch is requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies go to the paper desk (below), and you get a Telegram message. After every batch you also get one summary: how many were tested (swing, day, improved), how many stopped at each rule, which passed, the batch's cost and the totals so far.
+
+A batch that still hasn't been collected after 22 hours (a failed save, an expired batch, a key from another workspace) is dropped with its error and one message, so it can't block every later night. Before 2026-11-22 a stuck batch did exactly that. `/status` shows a waiting batch, since when, and why collecting it fails.
 
 **Day-trade research** (`mackie/research/intraday.py`). About 30% of each night's batch asks Claude for day-trade strategies instead, built from the fixed pieces in `mackie/daytrade/spec.py`: an entry rule (opening-range breakout, gap fade, gap and go, VWAP reversion or trend, RSI reversion, first-hour momentum, or the two statistical-arbitrage rules below), a stop, a target, an entry window, day filters and up to 10 markets. The code backtests each one on Alpaca's 5-minute bars since 2016 with `mackie/daytrade/engine.py` (entry at the next bar's open, stop checked before target, everything sold by the exit time, nothing held overnight, 0.03% per side). The same rules decide (see **Research rules** below), on their own years: training 2016-2021, validation 2022-2023 (beat SPY's Sharpe with at least 40 trades), the luck check counting only day-trade trials, then the locked 2024+ test once. Winners join the paper desk as day strategies, which run every night on that day's 5-minute bars at twice the cost and need 3 months and 100 trades before you decide. The first night downloads about ten years of 5-minute bars for each market used, so it takes a few minutes; after that they're kept in memory for 12 hours. Day-trade near-misses are improved by Claude only, not by the code tuner.
 
@@ -128,7 +143,9 @@ Claude runs one desk with its own paper account, safety net, journal and daily s
 10. `monte_carlo` and 11. `downturn`: below.
 12. `holdout` Locked test, once.
 
-**Capacity** (shown on each strategy's research page, not a rule): roughly how many dollars a strategy could run before its average trade is more than 1% of the median daily dollar volume of the least traded market it uses, in the validation years. Each market gets an equal slice of the account, so the estimate is 1% x that median x the number of markets. Day strategies get it from the 5-minute bars' volume. The daily ETF history is closing prices only, so swing strategies show "not known". Trials tested before these rules keep their old result; nothing is retested.
+**Capacity** (shown on each strategy's research page, not a rule): roughly how many dollars a strategy could run before its average trade is more than 1% of the median daily dollar volume of the least traded market it uses, in the validation years. Each market gets an equal slice of the account, so the estimate is 1% x that median x the number of markets. Day strategies get it from the 5-minute bars' volume. The daily ETF history is closing prices only, so swing strategies show "not known". Trials tested before these rules keep their old result, except winners (below).
+
+**Old winners re-tested** (`mackie/research/backfill.py`, once, bot_state `paper_backfill`). Until 2026-11-22 the paper desk only took each night's new winners, and it only started taking them on 2026-11-18. So strategies promoted earlier were counted as passed but never ran on paper. The first night after that fix, every promoted strategy that was never on the paper desk is re-run through today's 12 rules, the locked test included (already seen once, so nothing new leaks). Survivors go on paper as coded; the rest are marked with the rule they now fail; you get one message. `/pipeline` and the Paper desk card show how many are still waiting.
 
 **Improving winners, not only failures** (`mackie/research/optimise.py`). A strategy that passed every test still gets another look: weekly while it's on the paper desk and running in the bottom half of what its backtest expected (or behind SPY), and otherwise once a month. The code tunes up to 5 swing winners a night on the training years, and Claude gets the most urgent ones in an "improve these winners" request with the reason for each. The benchmark for keeping a change: the new version has to pass every rule again and beat the original's validation Sharpe by 10%. Then it runs on paper beside the original, which keeps going, so you can compare the two. A version that passes but isn't 10% better is kept as "not better" and goes nowhere.
 
@@ -148,7 +165,7 @@ Claude runs one desk with its own paper account, safety net, journal and daily s
 
 **Optimising near-misses** (`mackie/research/optimise.py`). Every strategy tested is kept, with the rule it failed. A near-miss (validation Sharpe within 15% of SPY's, but failed a rule) is worked on two ways. First, each night before the batch, the code tunes its settings one at a time, keeping a change only if it helps on the 1995-2012 training years, and tests the best tuned version like a new strategy. Second, up to 30% of the batch asks Claude to improve specific near-misses, showing it each one's recipe, scores and why it failed. Improved versions link to the strategy they came from, count towards the luck check like everything else, and only touch the locked 2020+ test if they pass every other rule. Strategies that already failed the locked test aren't re-tuned, since that would fit them to it.
 
-**Rerun `sql/schema.sql`** after updating: it adds a `desk` column to `agent_runs` and `agent_journal`, plus `cost` and `batch_id` to `research_rounds`, and `monte_carlo`, `downturns`, `checks` and `capacity` to `research_trials` (research saves them with every trial, so run it before the next nightly batch).
+**Rerun `sql/schema.sql`** after updating (until you do, the watchdog reminds you once a day): it adds a `desk` column to `agent_runs` and `agent_journal`, plus `cost` and `batch_id` to `research_rounds`, and `monte_carlo`, `downturns`, `checks` and `capacity` to `research_trials` (research saves them with every trial, so run it before the next nightly batch).
 
 **Claude desk scoreboard** (`mackie/scoreboard.py`). marco keeps the Claude desk trading for a 3-month test. The first nightly run saves the start (date, account equity and SPY's close) and the end, three months later (2027-02-21 for a 2026-11-21 start). Every night it updates the account's growth since the start against SPY's, and the days left. It's a card on the Claude page and a line in `/status` and the daily report. On the end date you get one Telegram message with the result: if Claude beat SPY, the recommendation is to keep it trading; if not, to switch it to overseer only in Settings > Who trades. The code never switches it on its own.
 
@@ -158,7 +175,7 @@ Rough Claude cost of this setup: about $85 a month at 300 strategies a night. Th
 
 ## Things to know
 
-- **Schedule:** the Railway worker runs everything (Claude's desk checks, the paper desk, nightly research). Only the tests run on GitHub Actions; the Strategy research workflow is a manual backup and no longer uses Actions minutes on a schedule.
+- **Schedule:** the Railway worker runs everything (Claude's desk checks, the paper desk, nightly research). GitHub Actions runs the tests and the hourly watchdog; the Strategy research workflow is a manual backup and no longer uses Actions minutes on a schedule.
 - **Day-trading rule:** with real money, US accounts under $25,000 are limited to 3 day trades in 5 business days. Paper accounts aren't.
 - **Run locally:** `pip install -r requirements-dev.txt`, copy `.env.example` to `.env`, then `python -m mackie worker` for the worker or `uvicorn mackie.web.api:app` for the API and worker together. `python -m pytest` runs the tests without any keys.
 
@@ -166,13 +183,13 @@ Rough Claude cost of this setup: about $85 a month at 300 strategies a night. Th
 
 ```
 mackie/            config, Alpaca broker, Supabase store, risk limits, the worker, the paper desk, the scoreboard, the
-                   daily report, the daily backtest engine (backtest.py), and research/ (Claude's strategy research)
+                   daily report, the watchdog, the daily backtest engine (backtest.py), and research/ (Claude's strategy research)
 mackie/daytrade/   day-trade pieces and 5-minute backtester (used by day-trade research), and the saved desk chat
 mackie/agent/      Claude as the trader (trader.py), the desk chat (desk.py) and the parked crypto desk
 mackie/web/        the API the web app uses (FastAPI on Railway)
 web/               the web app itself (plain HTML, CSS and JS on Vercel)
 sql/schema.sql     Supabase tables (the old bots' tables stay, unused, so their history isn't lost)
-.github/workflows  research.yml (nightly Claude research, when the worker is down) and ci.yml (tests)
+.github/workflows  ci.yml (tests), watchdog.yml (hourly outside check) and research.yml (manual research backup)
 notebooks/         the original strategy lab notebook
 tests/             tests using a fake broker
 ```
