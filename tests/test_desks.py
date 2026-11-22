@@ -309,3 +309,63 @@ def test_daily_report_covers_the_stocks_desk_once_a_day(monkeypatch):
     assert sent and sent[0][0].startswith("Daily report") and "Stocks desk" in sent[0][1]
     assert report.send_due(store, settings(), hour=0) is None  # once a day
     assert store.recent("agent_journal")[0]["kind"] == "report"
+
+
+def test_a_batch_that_never_gets_collected_is_dropped_the_next_night(monkeypatch):
+    from datetime import timedelta
+
+    store, sent = MemoryStore(verbose=False), []
+    monkeypatch.setattr(factory, "notify", lambda title, *a, **kw: sent.append((title, kw.get("detail"))))
+    batches = FakeBatches([])
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    s = settings(research_per_day=100)
+    assert factory.submit(store, s, client) == "batch_1"
+    assert factory.submit(store, s, client) is None and not sent  # a fresh batch is left alone
+    st = store.get_state(factory.STATE)
+    old = (factory.now() - timedelta(hours=factory.STUCK_HOURS + 1)).isoformat()
+    store.set_state(factory.STATE, {**st, "submitted": old, "collect_error": "APIError: no 'checks' column"})
+    assert factory.submit(store, s, client) == "batch_1" and len(batches.created) == 2  # no longer blocks tonight
+    st = store.get_state(factory.STATE)
+    assert st["submitted"] != old and st["dropped"]["submitted"] == old and not st.get("collect_error")
+    assert len(sent) == 1 and "checks" in sent[0][1]
+
+
+def test_supabase_saves_skip_columns_the_database_does_not_have_yet():
+    from mackie.store import SupabaseStore
+
+    class Query:
+        def __init__(self, db, row):
+            self.db, self.row = db, row
+
+        def eq(self, *a):
+            return self
+
+        def execute(self):
+            bad = [k for k in self.row if k in self.db.missing]
+            if bad:
+                raise Exception(f"{{'code': 'PGRST204', 'message': \"Could not find the '{bad[0]}' column of 'research_trials' in the schema cache\"}}")
+            self.db.saved.append(self.row)
+            return SimpleNamespace(data=[{**self.row, "id": 1}])
+
+    class Table:
+        def __init__(self, db):
+            self.db = db
+
+        def insert(self, row):
+            return Query(self.db, row)
+
+        update = insert
+
+        def upsert(self, row, on_conflict=None):
+            return Query(self.db, row)
+
+    db = SimpleNamespace(missing={"checks", "capacity"}, saved=[], table=lambda name: Table(db))
+    st = SupabaseStore.__new__(SupabaseStore)
+    st.db, st.missing = db, set()
+    st.set_state = lambda bot, state: db.saved.append({"bot": bot, **state})
+    row = st.insert("research_trials", {"name": "x", "checks": {}, "capacity": 5, "status": "tested"})
+    assert row["name"] == "x" and "checks" not in db.saved[-1] and db.saved[-1]["status"] == "tested"
+    assert st.missing == {"research_trials.checks", "research_trials.capacity"}
+    assert any(r.get("bot") == "schema" for r in db.saved)
+    st.update("research_trials", {"id": 1}, {"checks": {}, "status": "promoted"})
+    assert db.saved[-1] == {"status": "promoted"}

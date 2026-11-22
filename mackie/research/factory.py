@@ -30,6 +30,7 @@ from .researcher import SYSTEM, Proposal, Recipe, leaderboard_text, to_dict
 STATE = "research_factory"
 PER_REQUEST = 10
 POLL_MINUTES = 10
+STUCK_HOURS = 22  # a batch not collected by the next night is dropped (Anthropic expires batches after 24 hours)
 IMPROVE_SHARE = 0.3  # up to this share of each night's requests improve near-misses instead of inventing new ideas
 DAY_SHARE = 0.3      # this share of each night's requests design day-trade strategies (5-minute bars)
 DAY_NOTE = "[day trades] "  # day-trade rounds' notes start with this, so each kind reads only its own
@@ -56,8 +57,9 @@ def _model_cost(model, usage):
 def submit(store, settings, client=None):
     """Sends tonight's batch. Returns its id, or None if one is still being worked on."""
     state = store.get_state(STATE)
-    if state.get("batch_id"):
+    if state.get("batch_id") and not _stuck(store, state):
         return None
+    state = store.get_state(STATE)
     client = client or anthropic.Anthropic(api_key=settings.anthropic_key)
     per_day = max(int(settings.research_per_day), 1)
     n = max(1, math.ceil(per_day / PER_REQUEST))
@@ -134,6 +136,25 @@ def submit(store, settings, client=None):
                             "day_parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "day"}})
     print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies, {n_day} of them day trades)")
     return batch.id
+
+
+def _stuck(store, state):
+    """A batch still not collected after STUCK_HOURS (a failed save, an expired batch, a key from another
+    workspace) would block every later night. Drop it, keep why, tell marco once. Returns True if dropped."""
+    from datetime import datetime, timedelta
+
+    sent = state.get("submitted")
+    if sent and now() - datetime.fromisoformat(sent) < timedelta(hours=STUCK_HOURS):
+        return False
+    rest = {k: v for k, v in state.items() if k not in ("batch_id", "submitted", "last_poll", "parents", "day_parents")}
+    dropped = {"batch_id": state["batch_id"], "submitted": sent, "dropped": now().isoformat(),
+               "error": state.get("collect_error")}
+    store.set_state(STATE, {**rest, "collect_error": None, "dropped": dropped})
+    notify("Last night's research batch was dropped", "It couldn't be collected, so tonight's batch goes out instead.",
+           detail=f"The research batch sent {str(sent)[:16].replace('T', ' ')} UTC was never collected"
+                  + (f" ({dropped['error']})" if dropped["error"] else "") + ". It would have blocked every later "
+                  "night, so it was dropped and tonight's batch was sent.", store=store)
+    return True
 
 
 def collect(store, settings, load_closes, client=None, force=False, load_days=None):

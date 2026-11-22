@@ -213,8 +213,14 @@ def step(settings, broker, store, state, clock=None):
             if collect(store, live, _closes, load_days=_minute_days(live)) is not None:
                 ran.append("research")
             record(store, "research_collect", True)
-        except Exception:
+        except Exception as e:
             record(store, "research_collect", False, traceback.format_exc(limit=3))
+            try:  # kept on the batch, so /status and a dropped batch say why
+                fs = store.get_state("research_factory") or {}
+                if fs.get("batch_id"):
+                    store.set_state("research_factory", {**fs, "collect_error": f"{type(e).__name__}: {e}"[:300]})
+            except Exception:
+                pass
             print(f"research collect failed\n{traceback.format_exc(limit=3)}")
     try:
         from .report import send_due
