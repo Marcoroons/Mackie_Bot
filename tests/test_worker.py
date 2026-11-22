@@ -16,18 +16,40 @@ def test_step_snapshots_the_account_and_runs_nightly_once(monkeypatch):
     t = datetime(2026, 10, 20, 14, 0, tzinfo=timezone.utc)
     broker = FakeBroker(is_open=True)
     broker._fill("NVDA", 10)
-    assert worker.step(s, broker, store, state, clock=t) == ["snapshot", "report", "nightly"]
+    assert worker.step(s, broker, store, state, clock=t) == ["snapshot", "report"]  # nightly waits for the close
     assert worker.step(s, broker, store, state, clock=t + timedelta(minutes=1)) == ["snapshot"]  # every loop while open
     snap = store.tables["equity_snapshots"][-1]
     assert snap["equity"] == 100_000 and snap["spy_price"] == 100.0
     assert store.tables["position_snapshots"][-1]["symbol"] == "NVDA"
     closed = FakeBroker(is_open=False)
-    assert worker.step(s, closed, store, state, clock=t + timedelta(hours=8)) == ["snapshot"]
+    assert worker.step(s, closed, store, state, clock=t + timedelta(hours=8)) == ["snapshot", "nightly"]
     assert worker.step(s, closed, store, state, clock=t + timedelta(hours=8, minutes=10)) == []  # every 30 min closed
     # A restart the same day doesn't rerun the nightly job; the next day does
     assert worker.step(s, closed, store, {}, clock=t + timedelta(hours=9)) == ["snapshot"]
     assert "nightly" in worker.step(s, closed, store, {}, clock=t + timedelta(hours=17))
     assert calls == ["nightly", "nightly"]
+
+
+def test_a_nightly_cut_short_runs_again_but_not_forever(monkeypatch):
+    calls = []
+
+    def nightly(*a, **k):
+        calls.append(1)
+        raise RuntimeError("redeployed halfway")
+
+    monkeypatch.setattr(worker, "nightly", nightly)
+    s, store, closed = Settings(), MemoryStore(verbose=False), FakeBroker(is_open=False)
+    t = datetime(2026, 10, 20, 7, 0, tzinfo=timezone.utc)
+    for i in range(5):  # each pass is a fresh process, as after a redeploy
+        try:
+            worker.step(s, closed, store, {}, clock=t + timedelta(minutes=30 * i))
+            worker.step(s, closed, store, {}, clock=t + timedelta(minutes=30 * i + 1))  # too soon: no retry yet
+        except RuntimeError:
+            pass
+    assert len(calls) == worker.NIGHTLY_TRIES and store.get_state("worker")["last_nightly"] is None
+    monkeypatch.setattr(worker, "nightly", lambda *a, **k: calls.append(2))
+    assert "nightly" in worker.step(s, closed, store, {}, clock=t + timedelta(days=1))  # the next day starts clean
+    assert store.get_state("worker")["last_nightly"] == "2026-10-21"
 
 
 def test_worker_alive_uses_a_fresh_heartbeat():

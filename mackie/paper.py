@@ -201,10 +201,28 @@ def update(store, settings, close, today=None, days=None):
             notify(f"Ready to graduate: {s['name']}", "A paper strategy is ready for your decision.",
                    detail=describe(s), buttons=[[("Approve", f"grad-yes:{s['id']}"), ("Decline", f"grad-no:{s['id']}")]],
                    store=store)
-    _save(store, items)
+    _save(store, _merge(strategies(store), items))
     state = store.get_state(STATE) or {}
     store.set_state(STATE, {**state, "last_run": today.isoformat()})
     return changed
+
+
+DECIDED = ("graduated", "declined")
+
+
+def _merge(saved, ours):
+    """Tonight's scores laid over what is saved now. Scoring every strategy takes minutes, and it used to write
+    back the list it read at the start: an Approve or Decline tapped meanwhile, or a strategy added by a research
+    batch, was silently undone. marco's decision and anything new always win."""
+    by_id = {s["id"]: s for s in saved}
+    out = []
+    for s in ours:
+        now_saved = by_id.get(s["id"])
+        if now_saved and now_saved["status"] in DECIDED and s["status"] != now_saved["status"] and s["status"] == "awaiting":
+            s = {**s, **{k: now_saved[k] for k in ("status", "decided", "note") if k in now_saved}}
+        out.append(s)
+    mine = {s["id"] for s in ours}
+    return out + [s for s in saved if s["id"] not in mine]
 
 
 def describe(s):

@@ -15,6 +15,7 @@ Not financial advice. This trades a paper account; nothing here should touch rea
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase > Project Settings > API (use the `service_role` key) | Railway (and GitHub secrets) |
 | `ANTHROPIC_API_KEY` | [console.anthropic.com](https://console.anthropic.com) > API Keys | Railway (and GitHub secrets) |
 | `DASHBOARD_PASSWORD` | Make one up | Railway (the web app's login) |
+| `SUPABASE_DB_URL` (recommended) | Supabase > Project Settings > Database > Connection string (URI, with your database password filled in) | Railway. Lets the worker apply `sql/schema.sql` by itself |
 | `TELEGRAM_BOT_TOKEN` | @BotFather in Telegram | Railway, and GitHub secrets (so the hourly watchdog can message you) |
 
 Alpaca's free plan covers price data and news, so no separate news or price API is needed.
@@ -47,7 +48,7 @@ To try it locally: `uvicorn mackie.web.api:app --port 8000`, then serve `web/` a
 What the worker does:
 - **Market open:** records an account snapshot (equity, SPY and positions, for the home page and the daily report) every 60 seconds (`TICK_SECONDS` changes this), and runs Claude's checks (below).
 - **Market closed:** records an account snapshot every 30 minutes.
-- **Every night after 06:00 UTC** (`RESEARCH_HOUR_UTC`): scores the paper desk, works out the approved strategies' allocation, tunes near-misses, updates the Claude desk scoreboard and sends the research factory's batch (below).
+- **Every night after 06:00 UTC** (`RESEARCH_HOUR_UTC`), while the market is closed: scores the paper desk, works out the approved strategies' allocation, tunes near-misses, updates the Claude desk scoreboard and sends the research factory's batch (below).
 - **First check after the open:** the approved swing strategies' daily rebalance (below).
 - **Every hour:** the watchdog (below) looks for things that have gone quiet.
 
@@ -115,7 +116,17 @@ Claude runs one desk with its own paper account, safety net, journal and daily s
 
 Each problem gets one message when it starts, a reminder every 24 hours while it lasts, and a "fixed" message when it clears. The worker runs it every hour, and so does GitHub Actions (`.github/workflows/watchdog.yml`, about 720 Actions minutes a month), so a dead worker or an old deploy is still reported. The GitHub run needs the `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and `TELEGRAM_BOT_TOKEN` secrets.
 
-**Missing columns don't stop saves** (`mackie/store.py`). When Supabase says a column doesn't exist, the save is retried without it, so a database that's behind the code loses those values instead of the whole row. The watchdog and `/status` say which columns to add.
+**Missing columns don't stop saves** (`mackie/store.py`). When Supabase says a column doesn't exist, the save is retried without it, so a database that's behind the code loses those values instead of the whole row. The watchdog and `/status` say which columns to add. A score that is "not a number" (a correlation over days with no trades, say) is saved as blank; before 2026-11-23 one such value made Supabase refuse the whole night's batch.
+
+**Database changes apply themselves** (`mackie/migrate.py`). With `SUPABASE_DB_URL` set on Railway, the worker runs `sql/schema.sql` when it starts, whenever the file has changed (its hash is kept in bot_state `migrations`). The file only ever adds tables and columns, so running it again is harmless. Without the variable, rerun the file by hand after updating, as before.
+
+**Things that used to lose work silently, fixed 2026-11-23:**
+- The nightly job is marked done only when it finishes with prices. A redeploy halfway through, or Yahoo being down, gets up to 3 tries a day, 20 minutes apart. Each stage is safe to run twice, and only one research batch goes out per day.
+- Research (collecting a batch, the nightly job) only runs while the market is closed, so a long backtest can never hold up Claude's checks, the 15:50 close or the executor.
+- A winner saved by a batch that was then cut short is put on the paper desk at the next nightly run (`factory.adopt_orphans`). A failure in the day-trade half no longer leaves the swing half collected but unreported.
+- An Approve or Decline tapped while the nightly paper update is running (about 2pm Singapore) is kept (`paper._merge`).
+- Everything that acts for the Claude desk (the schedule, the app, Telegram) takes turns (`trader.one_at_a_time`), so two runs can't overwrite each other's record of a position.
+- The executor's order ids are fixed per strategy, symbol and day, and the ledger is saved after every order. A rebalance that dies halfway and runs again picks up orders already at the broker instead of sending them twice.
 
 **Where the money comes from** (Home). The account's growth today, this month and since the first snapshot against SPY, split into the Claude desk and each approved strategy (from the ledger; the desk's part is the account's change minus the strategies'), with each part's share of the account and the allocation's reasons. The same split is one line in the daily report and in `/status`.
 

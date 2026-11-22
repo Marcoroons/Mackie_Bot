@@ -29,6 +29,8 @@ from .store import now
 HEARTBEAT_FRESH = timedelta(minutes=5)
 
 
+NIGHTLY_TRIES = 3  # a nightly cut short (redeploy, crash, no prices) is run again, at most this many times a day
+NIGHTLY_RETRY = timedelta(minutes=20)  # and not sooner than this after the last try
 COMMIT = os.environ.get("RAILWAY_GIT_COMMIT_SHA")  # the code this worker runs, so the watchdog can spot old code
 
 
@@ -81,7 +83,17 @@ def snapshot(broker, store):
         print(f"strategy sleeve mark failed\n{traceback.format_exc(limit=3)}")
 
 
+def _still_alive(store):
+    """The nightly job can run for many minutes; this keeps the heartbeat fresh so the watchdog doesn't report a
+    stopped worker in the middle of it."""
+    try:
+        store.set_state("worker", {**(store.get_state("worker") or {}), "heartbeat": now().isoformat()})
+    except Exception:
+        pass
+
+
 def nightly(settings, store, broker=None):
+    """Returns False when the price history didn't load (most stages were skipped), so the worker tries again."""
     from .health import record
 
     price_error = None
@@ -113,6 +125,7 @@ def nightly(settings, store, broker=None):
     except Exception:
         record(store, "paper", False, traceback.format_exc(limit=3))
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+    _still_alive(store)
     if close is not None:
         try:  # each approved strategy's share of the strategy sleeve, for tomorrow's rebalance (mackie/allocator.py)
             from .allocator import update as allocate
@@ -133,6 +146,13 @@ def nightly(settings, store, broker=None):
             backfill(store, close, load_days=_minute_days(settings))
         except Exception:
             print(f"paper backfill failed\n{traceback.format_exc(limit=3)}")
+        try:  # winners a cut-short collect saved but never put on paper
+            from .research.factory import adopt_orphans
+
+            adopt_orphans(store, settings.with_overrides(store))
+        except Exception:
+            print(f"adopting orphaned winners failed\n{traceback.format_exc(limit=3)}")
+        _still_alive(store)
         try:  # tune near-misses (free, code only) so tonight's batch sees how the tuned versions did
             from .research.factory import paper_winners
             from .research.optimise import tune
@@ -146,6 +166,7 @@ def nightly(settings, store, broker=None):
             calibrate(store, close)
         except Exception:
             print(f"rule calibration failed\n{traceback.format_exc(limit=3)}")
+    _still_alive(store)
     try:  # the Claude desk's 3-month test against SPY (mackie/scoreboard.py)
         from .scoreboard import update as scoreboard_update
 
@@ -161,16 +182,18 @@ def nightly(settings, store, broker=None):
         except Exception:
             record(store, "research_submit", False, traceback.format_exc(limit=3))
             print(f"research batch failed\n{traceback.format_exc(limit=3)}")
+    return close is not None  # False: no price history, so most of the above was skipped and it's worth another try
 
 
 def step(settings, broker, store, state, clock=None):
     """One pass of the loop. `state` carries what's been done between passes. Returns what ran."""
     ran = []
     t = clock or datetime.now(timezone.utc)
-    if "last_nightly" not in state:  # survives restarts, so a redeploy doesn't rerun tonight's research
-        state["last_nightly"] = store.get_state("worker").get("last_nightly")
+    if "last_nightly" not in state:  # survives restarts, so a redeploy doesn't rerun a nightly that finished
+        saved = store.get_state("worker")
+        state["last_nightly"], state["nightly_try"] = saved.get("last_nightly"), saved.get("nightly_try") or {}
     state.setdefault("started", t.isoformat())
-    store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "commit": COMMIT, "last_nightly": state["last_nightly"]})
+    _beat(store, state, t)
     is_open = broker.clock()["is_open"]
     if is_open or state.get("last_snapshot") is None or t - state["last_snapshot"] >= timedelta(minutes=30):
         try:
@@ -209,7 +232,7 @@ def step(settings, broker, store, state, clock=None):
         except Exception:
             record(store, "claude", False, traceback.format_exc(limit=5))
             print(f"claude run failed\n{traceback.format_exc(limit=5)}")
-    if settings.anthropic_key:
+    if settings.anthropic_key and not is_open:  # backtesting a batch takes minutes: never while the market is open
         try:
             from .research.factory import collect
 
@@ -242,12 +265,26 @@ def step(settings, broker, store, state, clock=None):
         print(f"daily report failed\n{traceback.format_exc(limit=3)}")
     hour = int(os.environ.get("RESEARCH_HOUR_UTC", "6"))
     today = t.date().isoformat()
-    if t.hour >= hour and state.get("last_nightly") != today:
-        state["last_nightly"] = today
-        store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "commit": COMMIT, "last_nightly": today})
-        nightly(live, store, broker)
+    tried = state.get("nightly_try") or {}
+    tries, last_try = int(tried.get(today, 0)), tried.get("at")
+    waited = not last_try or tries == 0 or t - datetime.fromisoformat(last_try) >= NIGHTLY_RETRY
+    if t.hour >= hour and state.get("last_nightly") != today and not is_open and tries < NIGHTLY_TRIES and waited:
+        # Marked done only after it finishes with prices: a redeploy halfway through, or Yahoo being down, used to
+        # skip that night's paper update, allocation and research batch. Every stage is safe to run twice;
+        # NIGHTLY_TRIES and NIGHTLY_RETRY stop a crash loop.
+        state["nightly_try"] = {today: tries + 1, "at": t.isoformat()}
+        _beat(store, state, t)
+        done = nightly(live, store, broker)
+        if done is not False:
+            state["last_nightly"] = today
+        _beat(store, state, datetime.now(timezone.utc) if clock is None else t)
         ran.append("nightly")
     return ran
+
+
+def _beat(store, state, t):
+    store.set_state("worker", {"heartbeat": t.isoformat(), "started": state["started"], "commit": COMMIT,
+                               "last_nightly": state.get("last_nightly"), "nightly_try": state.get("nightly_try") or {}})
 
 
 def agreed_limits(store):
@@ -293,6 +330,9 @@ def swing_months(store):
 def run(settings, broker, store):
     every = int(os.environ.get("TICK_SECONDS", "60"))
     state = {}
+    from .migrate import apply as migrate
+
+    migrate(store)  # sql/schema.sql, when SUPABASE_DB_URL is set (mackie/migrate.py)
     agreed_limits(store)
     swing_months(store)
     print(f"worker started: checking every {every}s"
