@@ -31,6 +31,11 @@ Your job here:
 - If marco gives a standing instruction ("stay out of Tesla"), save it with set_instructions (it replaces the old
   text, so keep what still applies).
 - If he wants you to act now, use run_check_now: it runs a full check with the trading tools.
+- Backtests run in code every night (the research factory): about 300 strategies, swing on daily history since
+  1995 and day trades on 5-minute bars since 2016, each through 12 rules. Before saying anything about backtests or
+  what has been tested, call research_status. To backtest a playbook strategy, use send_to_research. Never ask marco
+  to run scripts on his own computer.
+- For your own results, call my_trades: it has every fill and round trip. Don't estimate results from equity.
 
 Your desk trades US stocks and ETFs in market hours (the crypto desk is parked). You don't place trades from this
 chat. The code's safety net (position cap, loss per trade, total invested, daily trade limit, daily loss and drawdown
@@ -64,6 +69,20 @@ TOOLS = [
                       "required": ["id", "status"]}},
     {"name": "set_instructions", "description": "Replace marco's standing instructions (read at every check).",
      "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+    {"name": "research_status", "description": "What the code's nightly research has backtested: how many "
+     "strategies were tested, which rule each recent one failed, the best recent results, and every strategy on the "
+     "paper desk with how it's doing. Use it before saying anything about backtests.",
+     "input_schema": {"type": "object", "properties": {"recent": {"type": "integer", "minimum": 1, "maximum": 40}}}},
+    {"name": "my_trades", "description": "Your exact trade history from Alpaca: every fill with price and time, "
+     "matched into round trips with profit and loss, plus why you placed each order. Use it instead of guessing "
+     "results from equity changes.",
+     "input_schema": {"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 90}}}},
+    {"name": "send_to_research", "description": "Send a strategy (for example a playbook strategy) to tonight's "
+     "research batch, where it is turned into testable recipes and backtested on history (swing from 1995, day "
+     "trades on 5-minute bars from 2016) through every research rule. Results show in research_status after the "
+     "batch is collected, usually the next day.",
+     "input_schema": {"type": "object", "properties": {"text": {"type": "string", "description": "the strategy in "
+                      "plain words: setup, entry, stop, exit, markets"}}, "required": ["text"]}},
     {"name": "run_check_now", "description": "Run a full trading check now (looks at the market and may trade).",
      "input_schema": {"type": "object", "properties": {}}},
     LIMIT_TOOL,
@@ -163,6 +182,16 @@ class Desk:
 
                 out = propose(self.store, self.s, a["limit"], a["value"], a["reason"], by="desk chat")
                 return out, not out["ok"]
+            if name == "research_status":
+                return research_status(self.store, int(a.get("recent") or 15)), False
+            if name == "my_trades":
+                return my_trades(self.broker, self.store, int(a.get("days") or 30)), False
+            if name == "send_to_research":
+                from ..research.ideas import add
+
+                idea = add(self.store, a["text"])
+                return ({"saved": True, "idea_id": idea["id"], "note": "goes into tonight's research batch"}, False) \
+                    if idea else ({"error": "empty idea"}, True)
             if name == "run_check_now":
                 if not self.broker.clock()["is_open"]:
                     return {"error": "the market is closed, so a check can't trade now"}, True
@@ -224,6 +253,65 @@ class Desk:
         self.store.insert("agent_runs", {"ts": now(), "kind": "chat", "status": "ok", "cost": round(cost, 4),
                                          "summary": f"chat ({source}): {text[:200]}", "tool_calls": calls})
         return reply
+
+
+def research_status(store, recent=15):
+    """The research pipeline as numbers: counts at each stage, the latest trials and the rule each failed, the best
+    recent ones, and the paper desk."""
+    from ..paper import pipeline, strategies
+
+    trials = store.rows("research_trials", order="id", desc=True, limit=500)
+
+    def row(t):
+        v = t.get("validation") or {}
+        return {"id": t.get("id"), "name": t.get("name"), "kind": "day" if (t.get("recipe") or {}).get("engine") == "day"
+                else "swing", "status": t.get("status"), "failed_at": t.get("failed_at"), "tested": str(t.get("ts"))[:10],
+                "validation_sharpe": v.get("sharpe") and round(v["sharpe"], 2),
+                "spy_sharpe": v.get("spy_sharpe") and round(v["spy_sharpe"], 2),
+                "validation_growth": v.get("growth") and round(v["growth"], 4), "trades": v.get("trades")}
+
+    best = sorted((t for t in trials if (t.get("validation") or {}).get("sharpe") is not None),
+                  key=lambda t: t["validation"]["sharpe"], reverse=True)[:5]
+    paper = [{"name": x.get("name"), "kind": x.get("kind"), "status": x.get("status"), "growth": x.get("growth"),
+              "spy_growth": x.get("spy_growth"), "started": str(x.get("started"))[:10]} for x in strategies(store)]
+    factory = store.get_state("research_factory") or {}
+    return {"pipeline": pipeline(store), "latest": [row(t) for t in trials[:recent]], "best_recent": [row(t) for t in best],
+            "paper_desk": paper, "last_batch": factory.get("last"),
+            "batch_waiting": {"submitted": factory.get("submitted"), "asked_for": factory.get("asked_for")}
+            if factory.get("batch_id") else None}
+
+
+def my_trades(broker, store, days=30):
+    """Fills from Alpaca matched into round trips (first in, first out, per symbol), with the reason saved for each
+    order the desk placed. Open positions are listed as still open."""
+    fills = broker.filled_orders(days)
+    reasons = {o.get("client_order_id"): (o.get("reason") or "")[:200]
+               for o in store.recent("orders", ts_col="submitted_at", limit=500) if o.get("client_order_id")}
+    trips, open_lots = [], {}
+    for f in fills:
+        signed = f["qty"] if f["side"] == "buy" else -f["qty"]
+        lots = open_lots.setdefault(f["symbol"], [])
+        while signed and lots and (lots[0]["qty"] > 0) != (signed > 0):
+            lot, take = lots[0], min(abs(signed), abs(lots[0]["qty"]))
+            side = 1 if lot["qty"] > 0 else -1
+            trips.append({"symbol": f["symbol"], "direction": "long" if side == 1 else "short", "qty": take,
+                          "entry": lot["price"], "exit": f["price"], "opened": lot["at"][:16], "closed": f["filled_at"][:16],
+                          "pnl": round(side * take * (f["price"] - lot["price"]), 2),
+                          "return": round(side * (f["price"] / lot["price"] - 1), 4), "why": lot["why"],
+                          "strategy_sleeve": lot["sleeve"]})
+            lot["qty"] -= side * take
+            signed += side * take
+            if abs(lot["qty"]) < 1e-9:
+                lots.pop(0)
+        if abs(signed) > 1e-9:
+            lots.append({"qty": signed, "price": f["price"], "at": f["filled_at"],
+                         "why": reasons.get(f["client_order_id"], ""), "sleeve": f["client_order_id"].startswith("strat-")})
+    wins = [t for t in trips if t["pnl"] > 0]
+    return {"days": days, "round_trips": trips[-40:], "closed_trades": len(trips),
+            "won": len(wins), "total_pnl": round(sum(t["pnl"] for t in trips), 2),
+            "still_open": {s: [{"qty": lot["qty"], "price": lot["price"], "since": lot["at"][:16]} for lot in lots]
+                           for s, lots in open_lots.items() if lots},
+            "note": "strategy_sleeve trades belong to the approved strategies, not to you"}
 
 
 THINKING = ("thinking", "redacted_thinking")

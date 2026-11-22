@@ -64,6 +64,9 @@ class FakeBroker:
     def order_by_client_id(self, client_order_id):
         return dict(getattr(self, "fills", {}).get(client_order_id) or {"status": "new", "filled_qty": 0})
 
+    def filled_orders(self, days=30):
+        return list(getattr(self, "filled", []))
+
     def cancel_orders(self, symbol, keep_prefix=None):
         self.orders.append(("cancel", symbol, keep_prefix))
 
