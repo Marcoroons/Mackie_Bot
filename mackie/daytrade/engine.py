@@ -6,6 +6,10 @@ Rules of the simulation (the same for every strategy):
   A bar that opens through the stop or target fills at that open.
 - Anything still open is sold at the open of the exit-time bar. Nothing is held overnight.
 - Each market gets an equal share of the account; costs are charged on the way in and out.
+- Pair and residual reversion (spec.PAIR_ENTRIES) trade two legs at once: the market and, the other way round, the
+  hedge market (the same dollars for a pair, beta-matched dollars for a residual). Both legs enter at the next bar's
+  open, the stop and target are read on the pair's combined result at each bar's close and filled at the next open
+  (there is no high or low for a pair), and costs are charged on both legs. The return is per dollar of both legs.
 
 The period is split in two: the first 70% of days is practice, the last 30% is the exam (see SCORE_EXPLAIN).
 """
@@ -14,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .spec import DayStrategy
+from .spec import PAIR_ENTRIES, DayStrategy
 
 EXAM_SHARE = 0.3
 MIN_TRADES = 20       # fewer trades than this and the practice score is 0
@@ -210,6 +214,68 @@ def trade_day(day, s, p, symbol=""):
     return trades
 
 
+BETA_DAYS = 60           # residual reversion: beta from this many previous daily closes
+BETA_RANGE = (0.2, 3.0)  # kept inside this range, so one odd stretch can't size the hedge leg absurdly
+
+
+def betas(days, hedge_days, entry):
+    """Date -> how much the market moves per 1% of the hedge, from the BETA_DAYS days before (1.0 for a pair)."""
+    if entry == "pair_reversion":
+        return {}
+    a = pd.Series({d.date: d.close[-1] for d in days}).pct_change(fill_method=None)
+    b = pd.Series({d.date: d.close[-1] for d in hedge_days}).pct_change(fill_method=None)
+    both = pd.concat([a, b], axis=1, keys=["a", "b"]).dropna()
+    beta = (both["a"].rolling(BETA_DAYS).cov(both["b"]) / both["b"].rolling(BETA_DAYS).var()).shift(1)
+    return beta.clip(*BETA_RANGE).dropna().to_dict()
+
+
+def trade_pair_day(day, hday, s, p, symbol="", beta=1.0):
+    """All pair trades for one market against its hedge on one day. Long = buy the market, short the hedge."""
+    ok_long, ok_short = _day_allowed(day, s)
+    if hday is None or not (ok_long or ok_short):
+        return []
+    common, ia, ib = np.intersect1d(day.minutes, hday.minutes, return_indices=True)
+    if len(common) < 10 or common[0] != day.minutes[0]:
+        return []
+    o, c, ho, hc = day.open[ia], day.close[ia], hday.open[ib], hday.close[ib]
+    rel = ((c / o[0] - 1) - beta * (hc / ho[0] - 1)) * 100  # % the market is ahead of what the hedge explains
+    stretch = p["stretch_pct"]
+    earliest, latest, exit_at = _minutes(s.earliest_entry), _minutes(s.latest_entry), _minutes(s.exit_time)
+    cost, size = s.cost_pct / 100, 1 + beta
+    stop = (s.stop_pct or 1.0) / 100
+    trades, i, n = [], 0, len(common)
+    while i < n - 1 and len(trades) < s.max_trades_per_day:
+        nxt = common[i + 1]
+        side = 1 if ok_long and rel[i] <= -stretch else -1 if ok_short and rel[i] >= stretch else 0
+        if side == 0 or nxt < earliest or nxt > latest or nxt >= exit_at:
+            i += 1
+            continue
+        target = {"pct": s.target_value / 100, "r": s.target_value * stop}.get(s.target, abs(rel[i]) / 100)
+        ea, eb = o[i + 1], ho[i + 1]
+        pnl = lambda a, b: side * ((a / ea - 1) - beta * (b / eb - 1))  # noqa: E731  the market leg's dollars
+        why, j = "time", i + 1
+        xa, xb = c[-1], hc[-1]
+        while j < n:
+            if common[j] >= exit_at:
+                xa, xb = o[j], ho[j]
+                break
+            now_pnl = pnl(c[j], hc[j])
+            if now_pnl <= -stop or now_pnl >= target:
+                why = "stop" if now_pnl <= -stop else "target"
+                k = min(j + 1, n - 1)  # seen at this bar's close, filled at the next bar's open
+                xa, xb, j = (o[k], ho[k], k) if k > j else (c[j], hc[j], j)
+                break
+            j += 1
+        j = min(j, n - 1)
+        trades.append({"symbol": symbol, "date": day.date, "side": "long" if side == 1 else "short",
+                       "entry_time": f"{common[i + 1] // 60:02d}:{common[i + 1] % 60:02d}", "entry": ea,
+                       "stop": ea * (1 - side * stop), "target": ea * (1 + side * target), "exit": xa,
+                       "exit_reason": why, "hedge_entry": eb, "hedge_exit": xb, "beta": beta,
+                       "return": (pnl(xa, xb) - 2 * cost * size) / size})
+        i = j if j > i else i + 1
+    return trades
+
+
 def run(strategy, days_by_symbol):
     """Backtest one strategy. `days_by_symbol` maps each market to prepare()'s output.
     Returns (daily account returns, buy & hold daily returns, trades)."""
@@ -222,8 +288,17 @@ def run(strategy, days_by_symbol):
         if not days:
             continue
         r = {}
+        pair = s.entry in PAIR_ENTRIES
+        if pair:
+            hedge_days = days_by_symbol.get(s.hedge, [])
+            hedge_by_date = {d.date: d for d in hedge_days}
+            beta = betas(days_by_symbol.get(sym, []), hedge_days, s.entry)
         for d in days:
-            t = trade_day(d, s, p, sym)
+            if pair:
+                b = 1.0 if s.entry == "pair_reversion" else beta.get(d.date)
+                t = trade_pair_day(d, hedge_by_date.get(d.date), s, p, sym, b) if b == b and b is not None else []
+            else:
+                t = trade_day(d, s, p, sym)
             trades += t
             r[d.date] = float(np.prod([1 + x["return"] for x in t]) - 1) if t else 0.0
         daily[sym] = pd.Series(r)
