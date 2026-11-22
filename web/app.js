@@ -272,7 +272,7 @@ function paperCard(p) {
       ${x.reason ? `<div class="hint">${esc(x.reason)}</div>` : ""}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}
       ${x.status === "awaiting" ? `<div style="display:flex;gap:8px"><button class="btn primary" data-paper-decide="1">Approve</button><button class="btn" data-paper-decide="0">Decline</button></div>` : ""}</div>`).join("");
   return `<div class="card"><h3 style="margin-bottom:4px">Paper desk ${info("Strategies that passed every research test run here exactly as coded, each in its own $100,000 paper book, scored every night on the day's prices. Swing strategies need 2 months and day strategies 3 (change it in Settings), then you approve or decline. A strategy that falls more than 1.5 times its worst backtest drop, or deeper than its backtest reshuffled 1,000 times does 99% of the time, is retired automatically.")}</h3>
-    <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
+    <div class="desc" style="margin-bottom:6px">${f.tested} tested · ${f.near_misses} near-misses · ${f.passed_research} passed research${f.passed_not_on_paper ? ` (${f.passed_not_on_paper} older ones re-tested tonight)` : ""} · ${f.on_paper} on paper · ${f.awaiting} waiting for you · ${f.graduated} approved</div>
     ${rows || `<div class="empty">Nothing on paper yet. Strategies arrive here when they pass every research test.</div>`}</div>`;
 }
 const MOOD = {calm: ["g", "Calm"], cautious: ["m", "Cautious"], stressed: ["r", "Stressed"]};

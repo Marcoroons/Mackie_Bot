@@ -246,7 +246,9 @@ def pipeline(store):
     trials = store.rows("research_trials", order="id", desc=True, limit=5000)
     items = strategies(store)
     count = lambda st: sum(1 for s in items if s["status"] == st)  # noqa: E731
+    ever = {s.get("trial_id") for s in items}
     return {"tested": len(trials), "near_misses": len(near_misses(trials, 10_000)),
             "passed_research": sum(1 for t in trials if t.get("status") == "promoted"),
+            "passed_not_on_paper": sum(1 for t in trials if t.get("status") == "promoted" and t.get("id") not in ever),
             "on_paper": count("paper"), "awaiting": count("awaiting"), "graduated": count("graduated"),
             "retired": count("retired") + count("declined"), "shadows": count("shadow")}
