@@ -167,6 +167,8 @@ def test_a_version_of_a_winner_must_be_ten_percent_better(days):
     same = {**FADE, "name": "Gap fade 0.6%", "params": [{"name": "gap_pct", "value": 0.6}]}  # passes too, no better
     [child] = loop.score(store, days, [(same["name"], "h", stored(same), won["id"], "improved")], {"model": "m"},
                          kind="day")
-    assert child["validation"]["sharpe"] < optimise.UPGRADE * won["validation"]["sharpe"] and child.get("holdout")
+    assert child["validation"]["sharpe"] < optimise.UPGRADE * won["validation"]["sharpe"]
     assert child["status"] == "not_better" and child["failed_at"] == "upgrade"
+    # The idea's one locked test went to the winner: the version is judged against it, with no second look
+    assert not child.get("holdout") and child["checks"]["locked"] == {"used_by": won["id"], "name": won["name"], "passed": True}
     assert optimise.near_misses(store.rows("research_trials"), 10) == []  # not a near-miss either

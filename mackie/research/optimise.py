@@ -11,8 +11,10 @@ they failed a rule) get worked on in two ways:
    failed, and proposes one improved version of each.
 
 Improved versions keep a link to the strategy they came from (parent_id). They count as trials for the deflated
-Sharpe like everything else, and the locked holdout is only ever touched by a version that passes every other rule.
-Strategies that already failed the holdout aren't re-tuned: fitting them again would be fitting to the locked years.
+Sharpe like everything else. A strategy and all its improved versions are one idea, and an idea gets the locked
+holdout once (loop.score): the first version to pass every other rule takes it. After that the idea is no longer a
+near-miss, whichever way the test went: fitting it again would be fitting to the locked years. If it passed, its
+winner is improved through opportunities() below, judged on validation against the winner, never on a second look.
 
 Winners are improved too, not only failures (opportunities()). A winner gets another look when:
 - it's on the paper desk and running in the bottom half of the range its backtest expected, or behind SPY;
@@ -42,7 +44,8 @@ TUNE_WINNERS = 5      # winners the code tunes each night
 WINNER_CHILDREN = 6   # stop improving a winner once it has this many improved versions
 
 REASONS = {"no_result": "it never took a position",
-           "validation": "its validation-years Sharpe didn't beat SPY's (or, for a day trade, it traded too rarely)",
+           "validation": "its validation-years Sharpe didn't beat SPY's (or, for a day trade, it traded too rarely "
+                         "or its Sharpe was under 1.0)",
            "money": "it didn't earn at least 4% a year more than cash in the validation years "
                     "(a day trade: it didn't grow 4% a year)",
            "walk_forward": "its validation Sharpe fell to under half its training Sharpe, so it looks fitted to the "
@@ -52,7 +55,8 @@ REASONS = {"no_result": "it never took a position",
            "params": "it has more than 6 settings that could be tuned, so it's easy to fit to the past",
            "prop": "kept small enough to stay inside a prop firm's 5% daily and 10% total loss limits, it no longer "
                    "earned 4% a year",
-           "costs": "at double the trading costs its validation Sharpe no longer beat SPY's",
+           "costs": "at double the trading costs its validation Sharpe no longer beat SPY's (a day trade: or fell "
+                    "under 1.0)",
            "dsr": "its edge wasn't strong enough to rule out luck after counting every strategy tried",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
            "monte_carlo": "reshuffling its test years showed the edge over SPY was too often luck "
@@ -67,15 +71,16 @@ FIXABLE = ("validation", "money", "walk_forward", "consistency", "params", "prop
 
 def near_misses(trials, limit, skip=(), kind=None):
     """Strategies worth improving, closest to passing first. `kind` "swing" or "day" keeps only that kind."""
-    from .loop import kind_of
+    from .loop import kind_of, looks, roots
 
     children = Counter(t.get("parent_id") for t in trials if t.get("parent_id"))
+    root, used = roots(trials), looks(trials)  # an idea that has had its one locked test isn't worked on again
     out = []
     for t in trials:
         v = t.get("validation") or {}
         if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in FIXABLE
                 and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * v.get("spy_sharpe", 0)
-                and children[t["id"]] < MAX_CHILDREN):
+                and children[t["id"]] < MAX_CHILDREN and root[t["id"]] not in used):
             out.append(t)
     out.sort(key=lambda t: t["validation"]["sharpe"] - t["validation"].get("spy_sharpe", 0), reverse=True)
     return out[:limit]

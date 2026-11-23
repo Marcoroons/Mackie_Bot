@@ -309,11 +309,33 @@ def _research_row(t, rank=None, paper=None):
     failed = why_failed(t)
     return {"id": t.get("id"), "name": t.get("name"), "kind": _kind(t), "origin": t.get("origin") or "claude",
             "parent_id": t.get("parent_id"), "status": t.get("status"), "failed_at": failed,
-            "why": "passed every test" if t.get("status") == "promoted" else REASONS.get(failed, ""),
+            "why": "passed every test" if t.get("status") == "promoted" else _borrowed_fail(t) or REASONS.get(failed, ""),
             "ts": t.get("ts"), "train_sharpe": tr.get("sharpe"), "sharpe": v.get("sharpe"),
             "spy_sharpe": v.get("spy_sharpe"), "dsr": t.get("dsr"), "trades": v.get("trades"),
             "monte_carlo": t.get("monte_carlo"), "downturns": t.get("downturns"),
             "rank": rank, "paper": paper}
+
+
+def _locked(t):
+    return (t.get("checks") or {}).get("locked") or None
+
+
+def _borrowed_fail(t):
+    """Why a version stopped at the locked test without taking it: its idea had already failed it."""
+    x = _locked(t)
+    if x and not x.get("passed") and t.get("failed_at") == "holdout":
+        return (f"it passed every other test, but its idea's one locked test was already taken by "
+                f"{x.get('name') or 'an earlier version'}, which failed")
+    return None
+
+
+def _locked_note(t):
+    """For a winner that never took the locked test itself: whose result stands for it."""
+    x = _locked(t)
+    if x and x.get("passed"):
+        return (f"Locked test: not run again. An idea gets it once, and {x.get('name') or 'an earlier version'} "
+                "already passed it; this version was compared with that winner instead.")
+    return None
 
 
 def _ranks(trials):
@@ -400,12 +422,46 @@ def _checks(t):
         add("prop", x, "too little history to judge" if x["edge"] is None else
             f"at {x['size']:.0%} size (worst day {x.get('worst_day', 0):.1%}, worst drop {x.get('worst_drop', 0):.1%} at "
             f"full size; limits {x['daily_limit']:.0%} a day and {x['drawdown_limit']:.0%} in total, 80% used) it earns "
-            f"{x['edge']:+.1%} a year in the validation years (needs {x['need']:+.0%})")
+            f"{x['edge']:+.1%} a year in the validation years (needs {x['need']:+.0%})" + _challenge(x))
     if c.get("costs"):
         x = c["costs"]
         add("costs", x, "no validation result at double costs" if x["sharpe"] is None else
-            f"at {x['multiple']:g}x costs, validation Sharpe {x['sharpe']:.2f} vs SPY {x['spy_sharpe']:.2f}")
+            f"at {x['multiple']:g}x costs, validation Sharpe {x['sharpe']:.2f} vs SPY {x['spy_sharpe']:.2f}"
+            + (f" (needs over {x['need']:.2f})" if x.get("need") is not None and x["need"] > x["spy_sharpe"] else ""))
+    if c.get("locked"):
+        x = c["locked"]
+        add("holdout", x, f"not run again: an idea gets the locked test once, and {x.get('name') or 'an earlier version'} "
+            f"already took it and {'passed' if x.get('passed') else 'failed'}. "
+            + ("This version was compared with the idea's winner instead." if x.get("passed") else
+               "Later versions of a failed idea stop here."))
     return out
+
+
+def _challenge(x):
+    """The prop rule's shown-only extras as the end of its sentence: the challenge replay, the best day, the markets
+    the firm can't trade. Empty for trials tested before they existed."""
+    out, ch = "", x.get("challenge")
+    if ch:
+        took = f", taking about {ch['median_days'] / 21:.0f} months" if ch.get("median_days") else ""
+        out += (f". Started on each of {ch['starts']} months of its history as a {x.get('firm') or 'prop'} challenge "
+                f"(+{ch['targets'][0]:.0%}, then +{ch['targets'][1]:.0%}), it passed {ch['passed']:.0%}{took}, broke a "
+                f"limit {ch['failed']:.0%} and ran out of history {ch['unfinished']:.0%}")
+    if x.get("best_day") is not None:
+        out += f". Its best day was {x['best_day']:.0%} of its validation profit (firms with a best-day rule allow 50%)"
+    if x.get("unmapped"):
+        out += f". The firm has no market for {', '.join(x['unmapped'])}, so it can't run there as coded"
+    return out
+
+
+def _factors(t):
+    """The factor check in one sentence (None for a trial that never got one)."""
+    from ..research.factors import words
+
+    f = (t.get("checks") or {}).get("factors")
+    try:
+        return words(f) if f else None
+    except Exception:
+        return None
 
 
 def research_detail(store, trial_id):
@@ -429,7 +485,7 @@ def research_detail(store, trial_id):
     return {**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "hypothesis": t.get("hypothesis"),
             "rules": rules, "plain": _plain(t.get("recipe")), "recipe": t.get("recipe"), "years": years,
             "scores": {k: t.get(k) for k in ("train", "validation", "holdout") if t.get(k)},
-            "checks": _checks(t), "capacity": t.get("capacity"),
+            "checks": _checks(t), "capacity": t.get("capacity"), "factors": _factors(t),
             "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
             "children": [_research_row(by_id[i], ranks.get(i), paper.get(i)) for i in children if i in by_id]}
 
@@ -478,7 +534,8 @@ def paper_cards(store, s):
                                  "spy_growth": v.get("spy_growth"), "cash_growth": v.get("cash_growth"),
                                  "holdout_sharpe": h.get("sharpe"), "holdout_spy_sharpe": h.get("spy_sharpe"),
                                  "holdout_growth": h.get("growth"), "holdout_spy_growth": h.get("spy_growth"),
-                                 "prop_size": ((t.get("checks") or {}).get("prop") or {}).get("size")}})
+                                 "prop_size": ((t.get("checks") or {}).get("prop") or {}).get("size"),
+                                 "factors": _factors(t), "locked_note": _locked_note(t)}})
     return out
 
 

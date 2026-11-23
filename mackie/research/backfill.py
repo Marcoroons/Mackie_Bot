@@ -28,7 +28,7 @@ def missing(store):
 
 def retest(t, data, lab):
     """Today's rules on one old winner. Returns the values to save on the trial (status, failed_at, scores)."""
-    from .loop import gates
+    from .loop import _beat_locked, gates
 
     s = lab.evaluate(t["recipe"], data, include_holdout=True)
     fresh = {"recipe": t["recipe"], "train": s["train"], "validation": s["validation"], "dsr": t.get("dsr")}
@@ -38,8 +38,7 @@ def retest(t, data, lab):
     if failed:
         return {**values, "status": "tested", "failed_at": failed}
     h = s.get("holdout")
-    beat = bool(h and h["sharpe"] > h["spy_sharpe"] and h["growth_at_spy_risk"] > h["spy_growth"]
-                and h.get("enough_trades", True))
+    beat = _beat_locked(h, lab)
     return {**values, "holdout": h, "status": "promoted" if beat else "failed_holdout",
             "failed_at": None if beat else "holdout"}
 
