@@ -23,6 +23,7 @@ except Exception as e:
     print("could not read the batch:", type(e).__name__, str(e)[:400])
 
 print("== one day request on the new form ==")
+ok = []
 schema = anthropic.transform_schema(intraday.ask_schema())
 try:
     with client.messages.stream(
@@ -36,9 +37,32 @@ try:
     for raw in data.get("recipes") or []:
         try:
             x = intraday.from_claude(raw)
-            intraday.to_dict(x)
+            ok.append((x.name, x.hypothesis, intraday.to_dict(x), None, "claude"))
             print("valid:", x.name)
         except Exception as e:
             print("rejected:", raw.get("name"), str(e).splitlines()[0][:300])
 except Exception as e:
     print("request failed:", type(e).__name__, str(e)[:600])
+
+print("== backtest them on Alpaca 5-minute bars, as tonight's batch will ==")
+if ok:
+    import time
+    from mackie.daytrade.data import MarketData
+    from mackie.daytrade.spec import DATA_START
+    from mackie.research.loop import score
+    from mackie.store import MemoryStore
+
+    t0 = time.time()
+    try:
+        markets = intraday.markets([x[2] for x in ok])
+        print("markets:", markets)
+        days = MarketData(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))(markets, DATA_START)
+        print(f"bars loaded in {time.time() - t0:.0f}s:", {m: len(d) for m, d in days.items()})
+        errors = []
+        tested = score(MemoryStore(verbose=False), days, ok, {"notes": "probe"}, kind="day", errors=errors)
+        print(f"tested {len(tested)} in {time.time() - t0:.0f}s; errors: {errors}")
+        for t in tested:
+            print(" ", t.get("name"), "| failed at:", t.get("failed_at"), "| promoted:", t.get("promoted"))
+    except Exception as e:
+        import traceback
+        print("backtest failed:", type(e).__name__, str(e)[:600]); traceback.print_exc(limit=6)
