@@ -229,7 +229,15 @@ def _market_card(store, s):
     from ..market import current, exposure_cap
 
     g = current(store)
-    return {**g, "max_exposure": s.max_exposure, "exposure_now": exposure_cap(s, store)} if g else None
+    if not g:
+        return None
+    try:  # the market reader's log (mackie/regime.py): shown under the gauge, used by nothing
+        from ..regime import current as reader
+
+        read = reader(store)
+    except Exception:
+        read = None
+    return {**g, "max_exposure": s.max_exposure, "exposure_now": exposure_cap(s, store), "reader": read}
 
 
 def _limit_proposals(store):

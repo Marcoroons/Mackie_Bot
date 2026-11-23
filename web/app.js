@@ -331,7 +331,16 @@ function marketCard(m) {
   return `<div class="card"><h3 style="margin-bottom:4px">Market mood <span class="pill ${MOOD[m.level][0]}">${MOOD[m.level][1]}</span> ${info("Worked out by code every night from SPY: is it under its 200-day average, and are its daily swings at least 1.5 times their usual size over the last five years? One sign is cautious, both is stressed. While stressed, the stocks desk may only invest part of its usual cap (Settings).")}</h3>
     <div class="desc">${esc(m.text)}.</div>
     <div class="hint">SPY ${ppct(m.spy_vs_200d)} vs its 200-day average · swings ${num(m.swings_vs_usual)}x usual · ${ppct(m.spy_from_high)} from its 1-year high · as of ${esc(m.as_of)}</div>
-    <div class="hint">${cut ? `Stocks desk cap cut to ${pctPlain(m.exposure_now)} of the account (usually ${pctPlain(m.max_exposure)}).` : `Stocks desk cap: ${pctPlain(m.exposure_now)} of the account.`}</div></div>`;
+    <div class="hint">${cut ? `Stocks desk cap cut to ${pctPlain(m.exposure_now)} of the account (usually ${pctPlain(m.max_exposure)}).` : `Stocks desk cap: ${pctPlain(m.exposure_now)} of the account.`}</div>${readerBlock(m.reader)}</div>`;
+}
+const STATES = {calm: ["g", "Calm"], choppy: ["a", "Choppy"], rough: ["r", "Rough"]};
+function readerBlock(r) {
+  if (!r) return "";
+  const look = k => { const x = (r.looks || {})[k] || {}; return `${STATES[k][1].toLowerCase()} was ${pctPlain(x.share_of_days)} of days, moving about ${pctPlain(x.typical_move, 1)} a day, in runs of about ${Math.round(x.usual_length_days || 0)} days`; };
+  return `<div class="reader"><h3 style="margin-bottom:4px">Market reader <span class="pill ${STATES[r.state][0]}">${STATES[r.state][1]} ${pctPlain(r.probs[r.state])}</span> <span class="pill m">Log only</span> ${info("A second opinion on the market's state, from a model that learns three states from SPY's daily returns: calm, choppy and rough. It is refitted each month on the 15 years before that month, and each day's reading uses prices up to that day only, so the record below is what it would really have said at the time. It can say which state the market is in now. It cannot say when that will change. Nothing trades on it: it is being recorded so it can be judged against the gauge above first.")}</h3>
+    <div class="desc">${Object.keys(STATES).map(k => `${STATES[k][1]} ${pctPlain(r.probs[k])}`).join(" · ")}. In this state for ${r.days_in_state} trading day${r.days_in_state === 1 ? "" : "s"} (since ${esc(r.since)}).</div>
+    <div class="strip" title="The last ${(r.recent || []).length} trading days, oldest first">${(r.recent || []).map(d => `<i class="${STATES[d.state][0]}" title="${esc(d.date)}: ${STATES[d.state][1]}"></i>`).join("")}</div>
+    <div class="hint">In the years it learned from (${esc(r.fitted_on)}): ${Object.keys(STATES).map(look).join("; ")}. As of ${esc(r.as_of)}. It changes no trades.</div></div>`;
 }
 function limitsCard(items) {
   if (!items || !items.length) return "";
