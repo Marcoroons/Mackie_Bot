@@ -38,6 +38,25 @@ def _as_time(v):
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
+PAGE = 1000  # Supabase returns at most this many rows per request, whatever limit is asked for
+SAMPLE_MAX = 500  # most rows one sample() asks for (their ids travel in the request's address)
+
+
+def _spread(lo, hi, n):
+    """About `n` whole numbers spread evenly from lo to hi, both ends included."""
+    n = max(2, min(int(n), SAMPLE_MAX))
+    if hi - lo < n:
+        return list(range(lo, hi + 1))
+    return sorted({lo + round(i * (hi - lo) / (n - 1)) for i in range(n)})
+
+
+def _pick(row, columns):
+    """The asked columns of a row ("*" or a comma-separated list), as Supabase would return them."""
+    if columns == "*":
+        return row
+    return {c.strip(): row.get(c.strip()) for c in columns.split(",")}
+
+
 class SupabaseStore:
     def __init__(self, url, key):
         from supabase import create_client
@@ -92,23 +111,45 @@ class SupabaseStore:
     def set_state(self, bot, state):
         self.upsert("bot_state", {"bot": bot, "state": state, "updated_at": now()}, on_conflict="bot")
 
-    def rows(self, table, order="id", desc=False, limit=100_000):
+    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts"):
+        """Every row, read 1,000 at a time (Supabase's cap per request). `columns` asks for only some columns;
+        `where` ({column: value, or a list of values}) and `since` (rows at or after that time) for only some rows."""
         out, page = [], 0
         while len(out) < limit:
-            lo = page * 1000
-            batch = self.db.table(table).select("*").order(order, desc=desc).range(lo, lo + 999).execute().data
+            lo = page * PAGE
+            q = self.db.table(table).select(columns)
+            for k, v in (where or {}).items():
+                q = q.in_(k, list(v)) if isinstance(v, (list, tuple, set)) else q.eq(k, v)
+            if since is not None:
+                q = q.gte(ts_col, since.isoformat())
+            batch = q.order(order, desc=desc).range(lo, lo + PAGE - 1).execute().data
             out += batch
-            if len(batch) < 1000:
+            if len(batch) < PAGE:
                 break
             page += 1
         return out[:limit]
 
-    def recent(self, table, ts_col="ts", since=None, limit=500):
-        """Newest rows first, optionally only those at or after `since`."""
-        q = self.db.table(table).select("*")
+    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*"):
+        """Newest rows first, optionally only those at or after `since`. One request, so never more than 1,000 rows
+        come back however high `limit` is: use rows() or sample() for a long history."""
+        q = self.db.table(table).select(columns)
         if since is not None:
             q = q.gte(ts_col, since.isoformat())
         return q.order(ts_col, desc=True).limit(limit).execute().data
+
+    def sample(self, table, ts_col="ts", since=None, n=200, columns="*"):
+        """About `n` rows spread evenly from the first row at or after `since` to the newest, oldest first: a long
+        history thinned as it is read, in three small requests however big the table is. Rows are picked by id,
+        which counts up as rows are saved, so this suits tables that are only ever added to."""
+        first = self.db.table(table).select("id")
+        if since is not None:
+            first = first.gte(ts_col, since.isoformat())
+        first = first.order(ts_col).limit(1).execute().data
+        last = self.db.table(table).select("id").order(ts_col, desc=True).limit(1).execute().data
+        if not first or not last or last[0]["id"] < first[0]["id"]:
+            return []
+        ids = _spread(first[0]["id"], last[0]["id"], n)
+        return self.db.table(table).select(columns).in_("id", ids).order("id").execute().data
 
     def peak_equity(self):
         rows = self.db.table("equity_snapshots").select("equity").order("equity", desc=True).limit(1).execute().data
@@ -147,13 +188,29 @@ class MemoryStore:
     def set_state(self, bot, state):
         self.state[bot] = json.loads(json.dumps(_safe(state), default=str))
 
-    def rows(self, table, order="id", desc=False, limit=100_000):
-        rows = sorted(self.tables.get(table, []), key=lambda r: r.get(order) or 0, reverse=desc)
-        return rows[:limit]
+    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts"):
+        def keep(r):
+            for k, v in (where or {}).items():
+                if not (r.get(k) in v if isinstance(v, (list, tuple, set)) else r.get(k) == v):
+                    return False
+            return since is None or _as_time(r.get(ts_col)) >= since
 
-    def recent(self, table, ts_col="ts", since=None, limit=500):
+        rows = sorted((r for r in self.tables.get(table, []) if keep(r)), key=lambda r: r.get(order) or 0, reverse=desc)
+        return [_pick(r, columns) for r in rows[:limit]]
+
+    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*"):
         rows = [r for r in self.tables.get(table, []) if since is None or _as_time(r.get(ts_col)) >= since]
-        return sorted(rows, key=lambda r: _as_time(r.get(ts_col)), reverse=True)[:limit]
+        return [_pick(r, columns) for r in sorted(rows, key=lambda r: _as_time(r.get(ts_col)), reverse=True)[:limit]]
+
+    def sample(self, table, ts_col="ts", since=None, n=200, columns="*"):
+        everything = self.tables.get(table, [])
+        rows = [r for r in everything if since is None or _as_time(r.get(ts_col)) >= since]
+        if not rows:
+            return []
+        first = min(rows, key=lambda r: _as_time(r.get(ts_col)))["id"]
+        last = max(everything, key=lambda r: _as_time(r.get(ts_col)))["id"]
+        ids = set(_spread(first, last, n)) if last >= first else set()
+        return [_pick(r, columns) for r in sorted(everything, key=lambda r: r["id"]) if r["id"] in ids]
 
     def peak_equity(self):
         values = [r["equity"] for r in self.tables.get("equity_snapshots", [])]
