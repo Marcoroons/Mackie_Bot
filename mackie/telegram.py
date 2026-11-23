@@ -200,6 +200,9 @@ class Bot:
         behind = (self.store.get_state("schema") or {}).get("missing")
         if behind:
             lines.append(f"Supabase is missing {len(behind)} columns ({', '.join(behind[:4])}): rerun sql/schema.sql")
+        factor_error = (self.store.get_state("factors") or {}).get("error")
+        if factor_error:
+            lines.append(f"Factor check is off: the factor data didn't download ({factor_error[:120]})")
         beat = (self.store.get_state("worker") or {}).get("heartbeat")
         lines.append(f"Worker last checked in: {str(beat)[:16].replace('T', ' ')} UTC" if beat else "Worker: no check-in recorded")
         g = self.store.get_state("market_stress") or {}
