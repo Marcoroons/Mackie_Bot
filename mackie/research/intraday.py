@@ -7,7 +7,8 @@ stop checked before target, everything sold by the exit time, nothing held overn
 
 The years are split like the daily research, and the same rules decide (mackie/research/loop.py, gates):
 - training 2016-2021: full results shown to Claude
-- validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) with at least MIN_TRADES trades;
+- validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) and be at least MIN_SHARPE (1.0), with
+  at least MIN_TRADES trades;
   growth at least 4% a year (no cash to beat: nothing is held overnight), also at a size inside prop-firm loss
   limits; at least half the training Sharpe;
   a positive return in more than half of the years 2016-2023; at most 6 tunable settings (count_params); the
@@ -15,7 +16,8 @@ The years are split like the daily research, and the same rules decide (mackie/r
   COST_PCT; then Monte Carlo and the sell-offs
 - capacity (capacity(), shown only): dollars it could run before its average trade is over 1% of the least traded
   market's median daily dollar volume in the validation years, from the 5-minute bars' volume
-- holdout 2024 onward: locked, checked once, must beat SPY's Sharpe and grow more than SPY at SPY's risk
+- holdout 2024 onward: locked, checked once per idea, must beat SPY's Sharpe and MIN_SHARPE, and grow more than SPY
+  at SPY's risk
 Winners go to the paper desk as "day" strategies (3 months there, then marco decides).
 """
 import copy
@@ -37,6 +39,7 @@ HOLDOUT = ("2024-01-01", None)
 COST_PCT = 0.03        # per side, incl. slippage: the lab's default for liquid ETFs and big stocks
 PAPER_COST_PCT = 0.06  # twice that on the paper desk, like the daily strategies
 MIN_TRADES = 40        # in the two validation years; fewer and the Sharpe can't be trusted
+MIN_SHARPE = 1.0       # a day trade's Sharpe must beat SPY's AND this floor (loop._bar): SPY did poorly in 2022-2023
 HOLDOUT_MIN_TRADES = 20
 BENCH = "SPY"
 CAPACITY_SHARE = 0.01  # capacity: the average trade may be at most this share of a market's median daily dollar volume
@@ -225,7 +228,8 @@ the stop is checked before the target on every bar.
 
 History is split into training (2016-2021, full results shown), validation (2022-2023, only the Sharpe, trade count
 and a pass/fail are shown) and a locked holdout you never see. A strategy needs at least {MIN_TRADES} trades in the
-validation years to count, so very rare setups fail.
+validation years to count, so very rare setups fail. Its validation Sharpe must beat SPY's and also be at least
+{MIN_SHARPE:g}: SPY did poorly in 2022-2023, so beating it alone is not enough.
 
 How to work:
 - Each proposal tests one clear hypothesis about why the edge exists intraday (who is forced to trade, overnight

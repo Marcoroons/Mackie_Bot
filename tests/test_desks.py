@@ -219,7 +219,8 @@ def stored(name, lookback):
 
 
 def near_miss(store, name, val, spy=0.8, status="tested", dsr=0.5):
-    return store.insert("research_trials", {"name": name, "hypothesis": "h", "recipe": stored(name, 126),
+    lookback = 126 + 5 * len(store.rows("research_trials"))  # different rules each time: the name alone doesn't count
+    return store.insert("research_trials", {"name": name, "hypothesis": "h", "recipe": stored(name, lookback),
                                             "train": {"sharpe": 0.6}, "validation": {"sharpe": val, "spy_sharpe": spy},
                                             "dsr": dsr, "status": status})
 

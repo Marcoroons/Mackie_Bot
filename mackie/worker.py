@@ -126,6 +126,12 @@ def nightly(settings, store, broker=None):
         record(store, "paper", False, traceback.format_exc(limit=3))
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
     _still_alive(store)
+    try:  # the Fama-French factors, at most one download a day (shown on winners, used by the allocator)
+        from .research.factors import refresh as load_factors
+
+        load_factors(store)
+    except Exception:
+        print(f"factor data failed\n{traceback.format_exc(limit=3)}")
     if close is not None:
         try:  # each approved strategy's share of the strategy sleeve, for tomorrow's rebalance (mackie/allocator.py)
             from .allocator import update as allocate
@@ -234,8 +240,10 @@ def step(settings, broker, store, state, clock=None):
             print(f"claude run failed\n{traceback.format_exc(limit=5)}")
     if settings.anthropic_key and not is_open:  # backtesting a batch takes minutes: never while the market is open
         try:
+            from .research.factors import refresh as load_factors
             from .research.factory import collect
 
+            load_factors(store)  # in memory already unless the worker just restarted; never raises
             if collect(store, live, _closes, load_days=_minute_days(live)) is not None:
                 ran.append("research")
             record(store, "research_collect", True)

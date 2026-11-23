@@ -5,7 +5,7 @@ strategies, each request focused on a different family so they don't all propose
 finish within an hour. When there are near-misses (mackie/research/optimise.py), up to 30% of the requests ask
 Claude to improve them instead of inventing new ideas. The worker then backtests every recipe with the same rules as the nightly loop
 (mackie/research/loop.py): validation beats SPY, deflated Sharpe after counting every trial, robust to 20% nudges,
-then the locked holdout once. Promoted strategies go straight onto the paper desk (mackie/paper.py), run exactly as
+then the locked holdout, once per idea. Promoted strategies go straight onto the paper desk (mackie/paper.py), run exactly as
 coded, and marco hears about it on Telegram.
 
 DAY_SHARE of the requests are day-trade requests (mackie/research/intraday.py): Claude designs intraday strategies
@@ -44,6 +44,8 @@ FOCUS = [
     "volatility targeting and moderate leverage on the strongest ideas so far",
     "long-short versions of the best long-only ideas",
     "small variations of the current top five, one change each",
+    "strategies that use only markets a prop firm can trade as index, gold, silver or oil contracts: SPY, QQQ, IWM, "
+    "DIA, GLD, SLV, USO (cash still waits in SHY)",
     "wildcards: ideas unlike anything tried so far",
 ]
 
@@ -264,11 +266,13 @@ def paper_winners(store, settings, new):
         better = (f" It's an improved version of {parent['name']} (validation Sharpe "
                   f"{x['validation']['sharpe']:.2f} vs {parent['validation']['sharpe']:.2f}); the original keeps running "
                   "beside it so you can compare." if parent and parent.get("status") == "promoted" else "")
+        locked = (x.get("checks") or {}).get("locked")
+        tests = ("every research test before the locked one; its idea already passed the locked test once, so it "
+                 "wasn't run again" if locked else "every research test, the locked one included,")
         notify("New strategy passed every test", "A strategy passed the research tests. Tap to see it.",
-               detail=f"{x['name']} ({'day trade' if kind == 'day' else 'swing'}) passed every research test "
-                      f"(validation, deflated Sharpe, robustness and the locked holdout) and is now on the paper desk, "
-                      f"running exactly as coded. It needs {months} months there before you decide on it.{better}",
-               store=store)
+               detail=f"{x['name']} ({'day trade' if kind == 'day' else 'swing'}) passed {tests} and is now on the "
+                      f"paper desk, running exactly as coded. It needs {months} months there before you decide on it."
+                      f"{better}", store=store)
     from .checks import shadows
 
     shadows(store, new)  # failed only Monte Carlo or downturns: run on paper as a shadow, to check those rules
