@@ -51,10 +51,18 @@ def _spread(lo, hi, n):
 
 
 def _pick(row, columns):
-    """The asked columns of a row ("*" or a comma-separated list), as Supabase would return them."""
+    """The asked columns of a row ("*" or a comma-separated list), as Supabase would return them. A column can be
+    one value inside a JSON column: "recipe->>engine" comes back as "engine"."""
     if columns == "*":
         return row
-    return {c.strip(): row.get(c.strip()) for c in columns.split(",")}
+    out = {}
+    for column in columns.split(","):
+        name, *path = column.strip().replace("->>", "->").split("->")
+        value = row.get(name)
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        out[path[-1] if path else name] = value
+    return out
 
 
 class SupabaseStore:
@@ -111,30 +119,35 @@ class SupabaseStore:
     def set_state(self, bot, state):
         self.upsert("bot_state", {"bot": bot, "state": state, "updated_at": now()}, on_conflict="bot")
 
-    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts"):
+    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts",
+             after=None):
         """Every row, read 1,000 at a time (Supabase's cap per request). `columns` asks for only some columns;
-        `where` ({column: value, or a list of values}) and `since` (rows at or after that time) for only some rows."""
-        out, page = [], 0
+        `where` ({column: value, or a list of values}), `since` (rows at or after that time) and `after` (rows with
+        an id above this one: what was saved since an earlier read) for only some rows."""
+        out = []
         while len(out) < limit:
-            lo = page * PAGE
+            lo, size = len(out), min(PAGE, limit - len(out))
             q = self.db.table(table).select(columns)
             for k, v in (where or {}).items():
                 q = q.in_(k, list(v)) if isinstance(v, (list, tuple, set)) else q.eq(k, v)
             if since is not None:
                 q = q.gte(ts_col, since.isoformat())
-            batch = q.order(order, desc=desc).range(lo, lo + PAGE - 1).execute().data
+            if after is not None:
+                q = q.gt("id", after)
+            batch = q.order(order, desc=desc).range(lo, lo + size - 1).execute().data
             out += batch
-            if len(batch) < PAGE:
+            if len(batch) < size:
                 break
-            page += 1
         return out[:limit]
 
-    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*"):
-        """Newest rows first, optionally only those at or after `since`. One request, so never more than 1,000 rows
-        come back however high `limit` is: use rows() or sample() for a long history."""
+    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*", before=None):
+        """Newest rows first, optionally only those at or after `since` or earlier than `before`. One request, so
+        never more than 1,000 rows come back however high `limit` is: use rows() or sample() for a long history."""
         q = self.db.table(table).select(columns)
         if since is not None:
             q = q.gte(ts_col, since.isoformat())
+        if before is not None:
+            q = q.lt(ts_col, before.isoformat())
         return q.order(ts_col, desc=True).limit(limit).execute().data
 
     def sample(self, table, ts_col="ts", since=None, n=200, columns="*"):
@@ -188,18 +201,22 @@ class MemoryStore:
     def set_state(self, bot, state):
         self.state[bot] = json.loads(json.dumps(_safe(state), default=str))
 
-    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts"):
+    def rows(self, table, order="id", desc=False, limit=100_000, columns="*", where=None, since=None, ts_col="ts",
+             after=None):
         def keep(r):
             for k, v in (where or {}).items():
                 if not (r.get(k) in v if isinstance(v, (list, tuple, set)) else r.get(k) == v):
                     return False
+            if after is not None and not (r.get("id") or 0) > after:
+                return False
             return since is None or _as_time(r.get(ts_col)) >= since
 
         rows = sorted((r for r in self.tables.get(table, []) if keep(r)), key=lambda r: r.get(order) or 0, reverse=desc)
         return [_pick(r, columns) for r in rows[:limit]]
 
-    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*"):
-        rows = [r for r in self.tables.get(table, []) if since is None or _as_time(r.get(ts_col)) >= since]
+    def recent(self, table, ts_col="ts", since=None, limit=500, columns="*", before=None):
+        rows = [r for r in self.tables.get(table, []) if (since is None or _as_time(r.get(ts_col)) >= since)
+                and (before is None or _as_time(r.get(ts_col)) < before)]
         return [_pick(r, columns) for r in sorted(rows, key=lambda r: _as_time(r.get(ts_col)), reverse=True)[:limit]]
 
     def sample(self, table, ts_col="ts", since=None, n=200, columns="*"):

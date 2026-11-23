@@ -42,16 +42,15 @@ def test_gap_fade_targets_previous_close_and_time_exit():
     assert t["exit_reason"] == "time"
 
 
-def test_entries_all_run_and_exam_is_split_off():
+def test_every_entry_runs_on_every_market():
     days = {s: engine.prepare(fake_bars(s, days=150)) for s in ("QQQ", "SPY")}
     for entry in ENTRIES:
         pair = entry in PAIR_ENTRIES  # two legs: QQQ traded against SPY
         markets = {"markets": ["QQQ"], "hedge": "SPY"} if pair else {"markets": ["QQQ", "SPY"]}
-        r = engine.evaluate({"name": entry, "entry": entry, **markets, "earliest_entry": "09:35"},
-                            days, include_exam=True)
-        assert "error" not in r and r["exam_starts"] > r["period"][0]
-        assert set(r["by_market"]) == ({"QQQ"} if pair else {"QQQ", "SPY"})
-    assert "exam" not in engine.evaluate({"name": "x", "entry": "vwap_trend", "markets": ["QQQ"]}, days)
+        daily, hold, trades = engine.run({"name": entry, "entry": entry, **markets, "earliest_entry": "09:35"}, days)
+        assert len(daily) > 100 and len(hold) == len(daily) and daily.index.is_monotonic_increasing
+        assert not len(trades) or set(trades["symbol"]) <= ({"QQQ"} if pair else {"QQQ", "SPY"})
+    assert engine.run({"name": "x", "entry": "vwap_trend", "markets": ["QQQ"]}, {})[0].empty
 
 
 def test_filters_and_validation():

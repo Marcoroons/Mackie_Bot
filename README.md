@@ -134,6 +134,11 @@ Each problem gets one message when it starts, a reminder every 24 hours while it
 
 **Risk right now** (Home, same file). The account against the limits in Settings, each with a bar: the drop from its highest value against the drawdown stop, how much of today's loss limit is used, total invested (long plus short) and net invested (long minus short) against "most invested at once", the largest position against the one-position cap (a fund held by the approved strategies is shown but not held to that cap), and how closely the account moves with SPY (from the saved account values; it needs 20 trading days first). The numbers come from Alpaca; if Alpaca can't be reached they come from the last saved snapshot, and anything that can't be worked out says "Not available" instead of breaking the page.
 
+**Keeping the pages fast as the tables grow.** Supabase returns at most 1,000 rows per request, and research adds about 300 strategies a night, so nothing a page does may depend on reading a whole table.
+- Research trials (`mackie/trials.py`): the pages keep a small index of every trial in memory (its name, kind, result and validation score, not its recipe) and after the first read only ask for trials newer than the newest they have. The full details are read by id, for just the rows a page shows, so any strategy opens however old it is. The whole index is read again every 10 minutes.
+- Home's chart reads about 240 account values spread evenly over the chosen period (`store.sample`) instead of the newest 1,000, which only reached back two or three trading days. "Where the money came from" reads the four values it needs (the first ever, the last before this month, the last before today, the newest).
+- The desk chat sends Claude its newest four exchanges word for word. In older ones, long tool results (price tables, research summaries) and the account context are replaced by one line saying they were left out; the words, the tool calls and short results stay. Claude can call a tool again if it needs an old result.
+
 **Loss limits** agreed on 2026-11-18: each trade risks at most 1% of equity (`RISK_PER_TRADE`), all new trades stop after a 7% fall from the peak (`MAX_DRAWDOWN`), and after a 2% loss in a day (`DAILY_LOSS_LIMIT`). All three can be changed in Settings.
 
 **Research factory** (`mackie/research/factory.py`). Every night the worker sends one Message Batch (half price) asking Claude for `RESEARCH_PER_DAY` strategies (default 300, model `RESEARCH_MODEL`). The batch is requests of ten, each focused on a different family. When the batch is back, usually within the hour, the code backtests every strategy with the research loop's rules. Promoted strategies go to the paper desk (below), and you get a Telegram message. After every batch you also get one summary: how many were tested (swing, day, improved), how many stopped at each rule, which passed, the batch's cost and the totals so far.
@@ -198,15 +203,19 @@ Rough Claude cost of this setup: about $85 a month at 300 strategies a night. Th
 
 ```
 mackie/            config, Alpaca broker, Supabase store, risk limits, the worker, the paper desk, the scoreboard, the
-                   daily report, the watchdog, the daily backtest engine (backtest.py), and research/ (Claude's strategy research)
-mackie/daytrade/   day-trade pieces and 5-minute backtester (used by day-trade research), and the saved desk chat
+                   daily report, the watchdog, the daily backtest engine research uses (backtest.py), reading research
+                   trials cheaply (trials.py), and research/ (Claude's strategy research)
+mackie/daytrade/   day-trade pieces and the 5-minute trade simulator (used by day-trade research), and the saved desk chat
 mackie/agent/      Claude as the trader (trader.py), the desk chat (desk.py) and the parked crypto desk
-mackie/web/        the API the web app uses (FastAPI on Railway)
+mackie/web/        the API the web app uses (FastAPI on Railway): the pages (views.py), Home's health and risk
+                   panels (status.py)
 web/               the web app itself (plain HTML, CSS and JS on Vercel)
-sql/schema.sql     Supabase tables (the old bots' tables stay, unused, so their history isn't lost)
+sql/schema.sql     Supabase tables. Eight are left from the old bots and the Lab and nothing reads or writes them
+                   (bot_runs, signals, news_scores, news_history, results, daytrade_strategies, daytrade_prizes,
+                   daytrade_lessons); they stay so their history isn't lost
 .github/workflows  ci.yml (tests), watchdog.yml (hourly outside check) and research.yml (manual research backup)
-notebooks/         the original strategy lab notebook
-tests/             tests using a fake broker
+notebooks/         the original strategy lab notebook (runs by itself in Colab; the app doesn't use it)
+tests/             tests using a fake broker, a fake Claude and a fake Supabase
 ```
 
 **Sharpe above cash (2026-11-21).** Research Sharpe ratios (and SPY's, and the Monte Carlo reshuffles) are measured on the return above short-term Treasuries (SHY). Before, a strategy that left most of its money idle earned the Treasury rate with almost no swing and looked skilful. On the first night after this change the worker re-scores every swing trial once (`mackie/research/recheck.py`) and retires paper strategies that no longer beat SPY, with one message listing them.

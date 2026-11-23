@@ -3,6 +3,7 @@
 What they agree on goes in the playbook (bot_state "claude_playbook"). Active playbook strategies are in front of the
 trader at every check, so it runs all of them at the same time, each trade tagged with the strategy it came from.
 The chat itself is kept in daytrade_chats under the key "desk" so it carries on across the app and Telegram.
+The newest exchanges go back to Claude word for word; older ones without their long tool results (_shorten_old).
 
 Desk calls count toward the same daily Claude spend cap as the trader (saved in agent_runs as kind "chat").
 """
@@ -17,6 +18,11 @@ from .trader import ClaudeTrader, _market, cost_of, spent_today
 KEY = "desk"
 MAX_TOOL_CALLS = 12
 KEEP_MESSAGES = 40  # older chat is dropped (the playbook and journal keep what matters)
+FULL_TURNS = 4  # this many of the newest exchanges always go back to Claude word for word
+SHORTEN_AFTER = 4  # older exchanges are shortened once this many of them still carry their full tool results
+LONG_RESULT = 300  # characters: a tool result longer than this is what gets shortened
+OLD_RESULT = "(This result was left out of the chat history to keep it short. Call the tool again if you need it.)"
+OLD_CONTEXT = "<context>\n(Left out of older messages. The newest message has the current account and playbook.)\n</context>"
 
 SYSTEM = """You are Claude, the trader running marco's Alpaca paper-trading account (practice money, US stocks and
 ETFs). This is your desk chat with marco: he talks to you here (in the app or on Telegram) like a trading partner.
@@ -206,7 +212,8 @@ class Desk:
         spent = spent_today(self.store)
         if spent >= self.s.agent_daily_spend:
             return f"I've used today's Claude budget (${spent:.2f}), so I can't answer until tomorrow."
-        messages = _without_thinking(self.messages())  # old reasoning is bound to the prompt it was made with
+        # Old reasoning is bound to the prompt it was made with, and old tool results are only worth their length once
+        messages = _shorten_old(_without_thinking(self.messages()))
         start, failed = len(messages), False
         messages.append({"role": "user", "content": [
             {"type": "text", "text": f"<context>\n{self.context()}\n</context>"},
@@ -259,8 +266,9 @@ def research_status(store, recent=15):
     """The research pipeline as numbers: counts at each stage, the latest trials and the rule each failed, the best
     recent ones, and the paper desk."""
     from ..paper import pipeline, strategies
+    from ..trials import index
 
-    trials = store.rows("research_trials", order="id", desc=True, limit=500)
+    trials = index(store)[:500]  # the newest 500, from the small columns kept in memory (mackie/trials.py)
 
     def row(t):
         v = t.get("validation") or {}
@@ -336,6 +344,43 @@ def _is_start(m):
     """A user turn that starts with marco's words (not tool results), so the chat can safely begin there."""
     c = m.get("content")
     return m.get("role") == "user" and isinstance(c, list) and c and c[0].get("type") == "text"
+
+
+def _short(m):
+    """One older message with its long tool results and its account context replaced by a line saying they were
+    left out. Everything else stays: the words, which tools were called with what, and each result's id, so every
+    tool call is still followed by its result (the API refuses a chat where one isn't). Returns `m` itself when
+    there is nothing to shorten."""
+    c = m.get("content")
+    if m.get("role") != "user" or not isinstance(c, list):
+        return m
+    out = []
+    for b in c:
+        if isinstance(b, dict) and b.get("type") == "tool_result" and len(str(b.get("content") or "")) > LONG_RESULT:
+            b = {**b, "content": OLD_RESULT}
+        elif (isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").startswith("<context>")
+              and b["text"] != OLD_CONTEXT):
+            b = {**b, "text": OLD_CONTEXT}
+        out.append(b)
+    return m if all(a is b for a, b in zip(out, c)) else {**m, "content": out}
+
+
+def _shorten_old(messages):
+    """The chat as it is sent to Claude: the newest FULL_TURNS exchanges word for word, older ones with their long
+    tool results and account context left out (see _short). Every message used to carry every old price table and
+    research summary again, which is most of what a long chat cost.
+
+    Older exchanges are shortened several at a time, not one at every message: Claude's servers keep the start of a
+    chat ready for a few minutes and charge a tenth for it, and that only works while the start doesn't change.
+    What is shortened here is saved that way, so it stays the same from then on."""
+    starts = [i for i, m in enumerate(messages) if _is_start(m)]
+    if len(starts) <= FULL_TURNS:
+        return messages
+    cut = starts[-FULL_TURNS]
+    older = [_short(m) for m in messages[:cut]]
+    bounds = [i for i in starts if i < cut] + [cut]
+    changed = sum(any(older[i] is not messages[i] for i in range(lo, hi)) for lo, hi in zip(bounds, bounds[1:]))
+    return older + messages[cut:] if changed >= SHORTEN_AFTER else messages
 
 
 def _trim(messages):

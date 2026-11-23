@@ -13,8 +13,8 @@ class StrategyBook:
     # Claude's chats (the API message list, kept exactly as sent so it can be resumed)
 
     def chat(self, key):
-        row = next((r for r in self.store.rows("daytrade_chats", order="key") if r["key"] == key), None)
-        return (row or {}).get("messages") or []
+        rows = self.store.rows("daytrade_chats", order="key", where={"key": key}, limit=1)  # only this chat
+        return (rows[0] if rows else {}).get("messages") or []
 
     def save_chat(self, key, messages):
         self.store.upsert("daytrade_chats", {"key": key, "updated_at": now(), "messages": messages}, on_conflict="key")

@@ -16,10 +16,6 @@ def fake_bars(symbol, start="2023-01-02", days=320, seed=None):
     return pd.concat(out)
 
 
-def fake_alpaca_bars(key, secret, symbols, start, minutes=None):
-    return {s: fake_bars(s) for s in symbols}
-
-
 class FakeClaude:
     """Stands in for anthropic.Anthropic: replays scripted replies (lists of content blocks) in order."""
 

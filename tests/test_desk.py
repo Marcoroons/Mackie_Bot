@@ -191,3 +191,58 @@ def test_desk_can_see_research_its_trades_and_send_ideas():
     assert trades["still_open"]["SPY"][0]["qty"] == 3
     assert sent["saved"] and ideas.waiting(store)[0]["text"].startswith("ORB on QQQ")
     assert "Never ask marco" in desk.SYSTEM and "research_status" in desk.SYSTEM
+
+
+def test_desk_stops_resending_old_tool_results_and_keeps_every_tool_call_paired():
+    """A long chat used to send every old price table and research summary again with every message. Older
+    exchanges now go without them; the newest ones are untouched, and every tool call still has its result."""
+    from mackie.daytrade.book import StrategyBook
+
+    def exchange(i):
+        return [{"role": "user", "content": [{"type": "text", "text": f"<context>\n{{\"equity\": {i}}}\n</context>"},
+                                             {"type": "text", "text": f"question {i}"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "Let me look."},
+                                                  tool("look_up_prices", {"symbols": ["SPY"]}, i),
+                                                  tool("set_strategy_status", {"id": 1, "status": "paused"}, i)]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": f"toolu_look_up_prices_{i}", "content": "9" * 5000},
+                    {"type": "tool_result", "tool_use_id": f"toolu_set_strategy_status_{i}", "is_error": True,
+                     "content": json.dumps({"error": "no strategy 1"})}]},
+                {"role": "assistant", "content": [{"type": "text", "text": f"answer {i}"}]}]
+
+    def check(history, sent):
+        assert len(sent) == len(history) + 2 and desk.transcript(sent[:-2]) == desk.transcript(history)
+        for before, after in zip(history, sent):  # nothing but long results and old context ever changes
+            for b, a in zip(before["content"], after["content"], strict=True):
+                assert a == b or (a["type"] == b["type"] and a.get("tool_use_id") == b.get("tool_use_id")
+                                  and a.get("is_error") == b.get("is_error"))
+        for m, following in zip(sent, sent[1:]):  # every tool call is answered in the very next message
+            asked = [b["id"] for b in m["content"] if b.get("type") == "tool_use"]
+            if asked:
+                assert [b["tool_use_id"] for b in following["content"]] == asked and following["role"] == "user"
+
+    store = MemoryStore(verbose=False)
+    history = [m for i in range(1, 9) for m in exchange(i)]
+    StrategyBook(store).save_chat(desk.KEY, history)
+    fake = FakeClaude([[text("One.")], [text("Two.")]])
+    d = desk.Desk(settings(), FakeBroker(closes=closes()), store, fake)
+    assert d.talk("and now?") == "One."
+    sent = fake.requests[0]["messages"]
+    check(history, sent)
+    old, new = sent[:16], sent[16:32]  # 8 exchanges: the 4 oldest shortened, the 4 newest word for word
+    assert new == history[16:]
+    assert [m["content"][0]["content"] for m in old[2::4]] == [desk.OLD_RESULT] * 4
+    assert all(m["content"][1]["content"] == json.dumps({"error": "no strategy 1"}) for m in old[2::4])  # short: kept
+    assert all(m["content"][0]["text"] == desk.OLD_CONTEXT and m["content"][1]["text"].startswith("question")
+               for m in old[0::4])
+    assert len(json.dumps(sent)) < len(json.dumps(history)) - 4 * 4500
+    # It is saved shortened, so the start of the chat is the same next time (and still gets the cache's discount)
+    saved = d.messages()
+    assert saved[:32] == sent[:32] and len(saved) == 34
+    assert d.talk("again") == "Two."
+    again = fake.requests[1]["messages"]
+    assert again[:16] == old and again[16:34] == saved[16:]
+    check(saved, again)
+    # A short chat is sent exactly as it was, and so is one with too few older exchanges to be worth changing
+    assert desk._shorten_old(history[:16]) == history[:16] and desk._shorten_old([]) == []
+    assert desk._shorten_old(history[:28]) == history[:28]
