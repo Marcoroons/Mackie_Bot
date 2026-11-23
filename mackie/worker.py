@@ -119,7 +119,7 @@ def nightly(settings, store, broker=None):
             market_update(store, close)
         except Exception:
             print(f"market gauge failed\n{traceback.format_exc(limit=3)}")
-        try:  # which of three states the market is in (mackie/regime.py): a log only, nothing trades on it
+        try:  # which of three states the market is in (mackie/regime.py), read by the gate and the desks
             from .regime import update as reader_update
 
             reader_update(store, close)
@@ -131,6 +131,12 @@ def nightly(settings, store, broker=None):
     except Exception:
         record(store, "paper", False, traceback.format_exc(limit=3))
         print(f"paper desk failed\n{traceback.format_exc(limit=3)}")
+    try:  # the gate (mackie/agent/gate.py): Claude reads the market reader and says go or hold for each strategy
+        from .agent.gate import nightly as gate_calls
+
+        gate_calls(settings.with_overrides(store), store)
+    except Exception:
+        print(f"gate failed\n{traceback.format_exc(limit=3)}")
     _still_alive(store)
     try:  # the Fama-French factors, at most one download a day (shown on winners, used by the allocator)
         from .research.factors import refresh as load_factors

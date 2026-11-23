@@ -337,10 +337,16 @@ const STATES = {calm: ["g", "Calm"], choppy: ["a", "Choppy"], rough: ["r", "Roug
 function readerBlock(r) {
   if (!r) return "";
   const look = k => { const x = (r.looks || {})[k] || {}; return `${STATES[k][1].toLowerCase()} was ${pctPlain(x.share_of_days)} of days, moving about ${pctPlain(x.typical_move, 1)} a day, in runs of about ${Math.round(x.usual_length_days || 0)} days`; };
-  return `<div class="reader"><h3 style="margin-bottom:4px">Market reader <span class="pill ${STATES[r.state][0]}">${STATES[r.state][1]} ${pctPlain(r.probs[r.state])}</span> <span class="pill m">Log only</span> ${info("A second opinion on the market's state, from a model that learns three states from SPY's daily returns: calm, choppy and rough. It is refitted each month on the 15 years before that month, and each day's reading uses prices up to that day only, so the record below is what it would really have said at the time. It can say which state the market is in now. It cannot say when that will change. Nothing trades on it: it is being recorded so it can be judged against the gauge above first.")}</h3>
+  return `<div class="reader"><h3 style="margin-bottom:4px">Market reader <span class="pill ${STATES[r.state][0]}">${STATES[r.state][1]} ${pctPlain(r.probs[r.state])}</span> <span class="pill m">Unproven</span> ${info("A second opinion on the market's state, from a model that learns three states from SPY's daily returns: calm, choppy and rough. It is refitted each month on the 15 years before that month, and each day's reading uses prices up to that day only, so the record below is what it would really have said at the time. It can say which state the market is in now. It cannot say when that will change. Each night the gate (a part of Claude) reads it and says, for each coded strategy, go or hold (keep or cut, but don\'t add). Holds are applied to approved strategies only; on paper they are recorded so the gate can be scored against what the strategies really did.")}</h3>
     <div class="desc">${Object.keys(STATES).map(k => `${STATES[k][1]} ${pctPlain(r.probs[k])}`).join(" · ")}. In this state for ${r.days_in_state} trading day${r.days_in_state === 1 ? "" : "s"} (since ${esc(r.since)}).</div>
     <div class="strip" title="The last ${(r.recent || []).length} trading days, oldest first">${(r.recent || []).map(d => `<i class="${STATES[d.state][0]}" title="${esc(d.date)}: ${STATES[d.state][1]}"></i>`).join("")}</div>
-    <div class="hint">In the years it learned from (${esc(r.fitted_on)}): ${Object.keys(STATES).map(look).join("; ")}. As of ${esc(r.as_of)}. It changes no trades.</div></div>`;
+    <div class="hint">In the years it learned from (${esc(r.fitted_on)}): ${Object.keys(STATES).map(look).join("; ")}. As of ${esc(r.as_of)}.</div>${gateBlock(r.gate)}</div>`;
+}
+function gateBlock(g) {
+  if (!g) return "";
+  const held = g.held || [];
+  return `<div class="hint" style="margin-top:6px"><b>Gate (${esc(g.date)}):</b> ${held.length ? `held ${held.length} of ${g.of} strategies.` : `all ${g.of} strategies may trade as coded.`} ${esc(g.summary || "")}</div>
+    ${held.slice(0, 5).map(h => `<div class="hint">${esc(h.name)}${h.applied ? "" : " (paper: recorded only)"}: ${esc(h.why)}</div>`).join("")}`;
 }
 function limitsCard(items) {
   if (!items || !items.length) return "";

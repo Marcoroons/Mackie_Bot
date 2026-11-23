@@ -54,6 +54,10 @@ propose_limit_change once with the evidence. marco decides; until then the limit
 Your <context> also has market_stress, the code's gauge of the whole market (SPY's trend and how big its swings are
 against normal). When it says stressed, the total-invested cap is cut and you should favour smaller size, tighter
 risk and cash; read the news on market-wide moves before adding risk.
+market_reader is a second, newer read: which of three states (calm, choppy, rough) a model of SPY's daily returns
+puts the market in, with a probability for each and what each state's daily moves usually look like. It is unproven,
+so weigh it as one input next to the gauge and the news, not as a rule. gate_tonight is what the gate (another part
+of you) decided for the coded strategies tonight.
 
 Data: latest prices are real time (IEX); daily history ends about 16 minutes ago; news is Benzinga via Alpaca. Each
 check costs real money in API calls, so look up what you need for a decision, not everything.
@@ -232,6 +236,7 @@ class ClaudeTrader:
             "positions": held,
             "safety_net": guard.limits(),
             "market_stress": _market(self.store),
+            "market_reader": _reader(self.store),
             "todays_plan_and_notes": [f"[{r['kind']}] {r['text']}" for r in reversed(journal) if r["kind"] != "lesson"],
             "your_lessons": lessons,
             "your_recent_trades": trades,
@@ -508,6 +513,25 @@ def _market(store):
 
     g = current(store)
     return {k: g.get(k) for k in ("level", "text", "as_of", "spy_vs_200d", "swings_vs_usual", "spy_from_high")} if g else "not measured yet"
+
+
+def _reader(store):
+    """The market reader (mackie/regime.py) and tonight's gate calls (mackie/agent/gate.py), for the desks."""
+    from ..regime import current
+
+    r = current(store)
+    if not r:
+        return "no reading yet"
+    out = {k: r.get(k) for k in ("as_of", "state", "probs", "since", "days_in_state")}
+    out["typical_daily_move"] = {k: (v or {}).get("typical_move") for k, v in (r.get("looks") or {}).items()}
+    out["caution"] = "new and unproven: a model of SPY's daily returns, not yet judged against results"
+    from .gate import latest
+
+    g = latest(store)
+    if g:
+        out["gate_tonight"] = {"summary": g.get("summary"),
+                               "held": [c["name"] for c in g["calls"].values() if c["call"] == "hold"]}
+    return out
 
 
 def proposals(store, limit=100):
