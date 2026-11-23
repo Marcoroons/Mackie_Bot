@@ -268,6 +268,14 @@ def run(settings, broker, store, close, t=None):
     mark(b, prices, t)
     sleeve_eq = equity(b)
     goal, parts = targets(store, hist, today, sleeve_eq, alloc) if hist is not None and sleeve_eq > 0 else ({}, {})
+    from .agent import gate  # the gate's holds (mackie/agent/gate.py): a held strategy can't add today
+
+    held = gate.holds(store, [s["id"] for s in live], t)
+    held_back = []
+    if held:
+        goal, parts, held_back = gate.apply(held, goal, parts, b["owners"], b["positions"], prices)
+        notes.append("gate held " + ", ".join(f"#{k} ({why[:80]})" for k, why in held.items()))
+        gate.record_applied(store, (gate.latest(store) or {}).get("date"), held_back)
 
     cap = exposure_cap(settings, store)
     gross = sum(abs(v) for v in goal.values())
@@ -379,7 +387,8 @@ def run(settings, broker, store, close, t=None):
             b["owners"].pop(sym, None)
     summary = {"ts": t.isoformat(), "date": today.isoformat(), "sleeve_equity": round(sleeve_eq, 2),
                "allocation": alloc.get("weights") or {}, "orders": orders, "skipped": skipped, "notes": notes,
-               "transfer": transfer, "halted": risk.halt_reason}
+               "transfer": transfer, "halted": risk.halt_reason,
+               "gate": {"held": held, "held_back": held_back}}
     b["rebalances"] = (b.get("rebalances") or [])[-(KEEP_REBALANCES - 1):] + [summary]
     b["run_date"] = today.isoformat()
     save(store, b)

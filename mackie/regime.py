@@ -1,4 +1,4 @@
-"""The market reader, step one: which of three states the US stock market is in tonight. A log only.
+"""The market reader: which of three states the US stock market is in tonight.
 
 A hidden Markov model assumes the market is always in one of a few states that can't be seen directly, only through
 what prices do. Here there are three, read from one number a day: SPY's return. The model learns what each state
@@ -11,9 +11,9 @@ with yesterday's, and the model assumes each day's numbers are fresh. Tried on m
 known, the two-number version cut the calm state into pieces and named the right state on 38% to 69% of later days;
 the return alone named it on 81% to 90%. The 20-day swings are still used, only to give the fit its starting guess.
 
-It changes no trades and no limits. Nothing reads it except the website: the point of this step is to collect an
-honest record, so that "does it tell good days from bad better than the gauge we already have?" can be answered
-before anything trades on it (see the plan document, steps 2 and 3).
+It changes no limits. Two parts of Claude read it (marco's choice, 2026-11-24): the gate (mackie/agent/gate.py), which
+each night says go or hold for every coded strategy, and the desks, which see it as context. Its log is still the
+honest record that "does it tell good days from bad better than the gauge?" will be answered from.
 
 Honest means two things, and both are kept by construction:
 1. The model used for a day was fitted only on days before that day's month began. It is fitted again on the first

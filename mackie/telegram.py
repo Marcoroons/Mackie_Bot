@@ -207,6 +207,11 @@ class Bot:
             lines.append(f"Factor check is off: the factor data didn't download ({factor_error[:120]})")
         beat = (self.store.get_state("worker") or {}).get("heartbeat")
         lines.append(f"Worker last checked in: {str(beat)[:16].replace('T', ' ')} UTC" if beat else "Worker: no check-in recorded")
+        from .agent.gate import line as gate_line
+
+        gate = gate_line(self.store)
+        if gate:
+            lines.append(gate)
         g = self.store.get_state("market_stress") or {}
         if g.get("level"):
             lines.append(f"Market mood: {g['level']} (as of {g.get('as_of')})")

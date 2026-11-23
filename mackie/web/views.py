@@ -231,10 +231,17 @@ def _market_card(store, s):
     g = current(store)
     if not g:
         return None
-    try:  # the market reader's log (mackie/regime.py): shown under the gauge, used by nothing
+    try:  # the market reader (mackie/regime.py) and the gate's calls on it (mackie/agent/gate.py)
         from ..regime import current as reader
 
         read = reader(store)
+        from ..agent.gate import latest
+
+        night = latest(store)
+        if read and night:
+            read["gate"] = {"date": night["date"], "summary": night.get("summary"), "of": len(night["calls"]),
+                            "held": [{"name": c["name"], "why": c["why"], "applied": c["applied"]}
+                                     for c in night["calls"].values() if c["call"] == "hold"]}
     except Exception:
         read = None
     return {**g, "max_exposure": s.max_exposure, "exposure_now": exposure_cap(s, store), "reader": read}
