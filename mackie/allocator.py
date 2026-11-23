@@ -7,7 +7,11 @@ Recomputed every night by the worker (and by the executor if a strategy was appr
    same engine run as its backtest and paper book (backtest days and paper days alike), so a calm strategy gets more
    money than a wild one and each adds about the same risk.
 2. Overlap: a strategy's weight is divided by 1 + its average correlation with the others (negative correlations
-   count as 0), so two strategies that are really the same bet don't get double money.
+   count as 0), so two strategies that are really the same bet don't get double money. For each pair the
+   correlation used is the higher of two: how their returns moved together over the last 252 days, and what their
+   leans on the market, size, value and momentum factors alone would give them (mackie/research/factors.py, leans
+   from three years of returns, factor behaviour from ten). Two strategies that both lean on small companies are one
+   bet even in a year when their returns happened not to move together. Without factor data it's the first only.
 3. Off when out of line: weight 0 for a strategy whose paper growth is outside the band its Monte Carlo reshuffle
    expected for that many days (mackie/paper.py), or whose current drop from its paper high is deeper than its
    1-in-100 Monte Carlo drop. It comes back by itself when it's in line again.
@@ -23,6 +27,7 @@ from .store import now
 STATE = "allocation"
 CAP = 0.40
 DAYS = 252
+FACTOR_DAYS = 756  # three years of returns to measure each strategy's factor leans
 MIN_DAYS = 20
 
 
@@ -71,9 +76,11 @@ def _cap(raw, cap=CAP):
     return w
 
 
-def weights(items, cap=CAP):
-    """items: [{"id", "name", "returns" (daily Series), "stats" (the paper desk's)}]. Returns
+def weights(items, cap=CAP, implied=None):
+    """items: [{"id", "name", "returns" (daily Series), "stats" (the paper desk's)}]. `implied` is
+    {(id, id): correlation from shared factor leans} (factors.implied_overlap), when the factors are loaded. Returns
     {"weights": {id: w}, "cash": share left in cash, "reasons": {id: why}} with weights + cash = 1."""
+    implied = implied or {}
     reasons, vol, rets = {}, {}, {}
     for it in items:
         sid = str(it["id"])
@@ -86,20 +93,23 @@ def weights(items, cap=CAP):
             reasons[sid] = f"0%: fewer than {MIN_DAYS} days of returns to measure it"
         else:
             vol[sid], rets[sid] = sd * np.sqrt(252), r
-    raw, overlap = {}, {}
+    raw, overlap, leaning = {}, {}, {}
     if rets:
         frame = pd.DataFrame(rets).fillna(0.0)
         corr = frame.corr().fillna(0.0)
         for sid in rets:
-            others = [corr.loc[sid, o] for o in rets if o != sid]
-            overlap[sid] = float(np.mean([max(0.0, c) for c in others])) if others else 0.0
+            seen = [max(0.0, corr.loc[sid, o]) for o in rets if o != sid]
+            both = [max(c, implied.get((sid, o), 0.0)) for c, o in zip(seen, (o for o in rets if o != sid))]
+            overlap[sid] = float(np.mean(both)) if both else 0.0
+            if both and overlap[sid] > float(np.mean(seen)) + 0.005:
+                leaning[sid] = " (raised because they lean on the same factors)"
             raw[sid] = (1 / vol[sid]) / (1 + overlap[sid])
     final = _cap(raw, cap)
     for sid in rets:
         w = final.get(sid, 0.0)
         capped = " (capped at 40%)" if abs(w - cap) < 1e-9 else ""
         reasons[sid] = (f"{w:.0%}{capped}: swings {vol[sid]:.0%} a year, average overlap with the others "
-                        f"{overlap[sid]:.2f}")
+                        f"{overlap[sid]:.2f}{leaning.get(sid, '')}")
     out = {str(it["id"]): round(final.get(str(it["id"]), 0.0), 8) for it in items}
     cash = max(0.0, 1 - sum(final.values()))
     return {"weights": out, "cash": round(cash, 6) if cash > 1e-6 else 0.0, "reasons": reasons}
@@ -115,16 +125,22 @@ def live_swing(store):
 def update(store, close):
     """Tonight's allocation from the latest closes, saved in bot_state "allocation". Returns it."""
     from .paper import PAPER_COST
-    from .research import engine
+    from .research import engine, factors
 
-    items = []
+    items, long_run = [], {}
     for s in live_swing(store):
         try:
             net, _ = engine.returns(s["recipe"], close, cost=PAPER_COST)
         except Exception:  # a recipe the engine can't run gets no money (no returns to measure)
             net = pd.Series(dtype=float)
         items.append({"id": s["id"], "name": s["name"], "returns": net.tail(DAYS), "stats": s.get("stats")})
-    result = weights(items)
+        long_run[str(s["id"])] = net.tail(FACTOR_DAYS)
+    try:  # shared factor leans, when the factor data has loaded (never worth losing the allocation over)
+        implied = factors.implied_overlap(long_run) if len(long_run) > 1 else {}
+    except Exception as e:
+        print(f"factor overlap failed: {e}")
+        implied = {}
+    result = weights(items, implied=implied)
     names = {str(it["id"]): it["name"] for it in items}
     saved = {**result, "names": names, "as_of": close.index[-1].date().isoformat() if len(close) else None,
              "updated": now().isoformat()}

@@ -198,8 +198,9 @@ function drawPanel() {
       ${x.warning ? `<div class="hint wrap" style="color:var(--amber, #b45309)">${esc(x.warning)}</div>` : ""}
       <div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">How it scored</div>
         Test years: ${yr(r.growth)} vs SPY ${yr(r.spy_growth)}${r.cash_growth != null ? ` and cash ${yr(r.cash_growth)}` : ""}; Sharpe ${num(r.sharpe)} vs SPY ${num(r.spy_sharpe)}.<br>
-        Locked test (2020 on): ${yr(r.holdout_growth)} vs SPY ${yr(r.holdout_spy_growth)}; Sharpe ${num(r.holdout_sharpe)} vs SPY ${num(r.holdout_spy_sharpe)}.<br>
+        ${r.locked_note ? esc(r.locked_note) : `Locked test (${p.kind === "day" ? "2024" : "2020"} on): ${yr(r.holdout_growth)} vs SPY ${yr(r.holdout_spy_growth)}; Sharpe ${num(r.holdout_sharpe)} vs SPY ${num(r.holdout_spy_sharpe)}.`}<br>
         On paper: ${pct(p.growth)} vs SPY ${pct(p.spy_growth)}${p.band ? `; the backtest expected ${pct(p.band.low)} to ${pct(p.band.high)} by now` : ""}.</div>
+      ${r.factors ? row("Skill or factor bet", r.factors) : ""}
       ${p.status === "graduated" ? `<div class="what wrap"><div class="m" style="font-size:12px;font-weight:600;margin-bottom:4px">Trading the account</div>
         ${p.kind === "day" ? "Day strategies don't trade the account yet; this one keeps running on paper." : `Share of the strategy money: ${p.allocation == null ? "worked out tonight" : pctPlain(p.allocation)}${p.allocation_reason ? ` (${esc(p.allocation_reason)})` : ""}.<br>
         Fills vs backtest: ${p.fills ? `${p.fills.fills} fills, on average ${num(p.fills.avg_slippage_bps, 1)} bp from the price the backtest assumes (${num(p.fills.vs_decision_bps, 1)} bp from the price when the order was sent)` : "no fills yet"}.`}</div>` : ""}
@@ -637,9 +638,10 @@ async function renderResearchDetail(id) {
     ${scoreRow("Training", d.years.train, d.scores.train)}${scoreRow("Validation", d.years.validation, d.scores.validation)}${scoreRow("Locked test", d.years.holdout, d.scores.holdout)}
     ${d.checks?.length ? `<div class="desc"><b>Checks:</b> ${d.checks.map(c => `${esc(c.label)} ${c.passed ? "✓" : "✗"} (${esc(c.text)})`).join("; ")}.</div>` : ""}
     ${d.capacity ? `<div class="desc"><b>Capacity:</b> ${d.capacity.dollars != null ? `about ${money(d.capacity.dollars)} before its average trade is more than ${Math.round((d.capacity.share || 0.01) * 100)}% of ${esc(d.capacity.market)}'s median day of trading (shown only, not a rule)` : `not known: ${esc(d.capacity.note)}`}.</div>` : ""}
+    ${d.factors ? `<div class="desc"><b>Skill or factor bet:</b> ${esc(d.factors)} Shown only, not a rule.</div>` : ""}
     ${d.monte_carlo ? `<div class="desc"><b>Monte Carlo:</b> beat SPY in ${Math.round((d.monte_carlo.edge_chance || 0) * 100)}% of 1,000 reshuffles of its validation years (needs ${Math.round(d.monte_carlo.need * 100)}%)${d.monte_carlo.without_lucky != null ? `; without its best 5% of trades it made ${ppct(d.monte_carlo.without_lucky)}` : ""}${d.monte_carlo.shuffled_drop != null ? `; the same trades in a bad order drop ${ppct(d.monte_carlo.shuffled_drop)}` : ""}.</div>` : ""}
     ${d.downturns ? `<div class="desc"><b>In sell-offs:</b> ${[...(d.downturns.crises || []), ...(d.downturns.locked || [])].map(c => `${esc(c.name)} ${ppct(c.growth)} vs SPY ${ppct(c.spy_growth)}`).join("; ") || "it wasn't trading during any of them"}.${d.downturns.regimes ? ` Sharpe on calm days ${sh(d.downturns.regimes.calm?.sharpe)}, on stressed days (SPY under its 200-day average) ${sh(d.downturns.regimes.stressed?.sharpe)}.` : ""}</div>` : ""}
-    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs, once, for strategies that pass every other rule.</div>`}
+    ${d.scores.holdout ? "" : `<div class="hint">The locked test only runs for strategies that pass every other rule, and once per idea: improved versions of an idea share its one result.</div>`}
     ${d.paper ? `<div class="desc"><b>Paper desk:</b> ${esc(cap(d.paper.status))}. <a href="#claude">See it on the Claude page</a>.</div>` : ""}
     ${d.parent ? `<div class="desc"><b>Improved from:</b> ${link(d.parent)} (validation Sharpe ${sh(d.parent.sharpe)})</div>` : ""}
     ${d.children.length ? `<div class="desc"><b>Improved versions:</b> ${d.children.map(x => `${link(x)} (${sh(x.sharpe)}, ${esc(R_PILL[x.status]?.[1] || "tested")})`).join(", ")}</div>` : ""}</div>`;
