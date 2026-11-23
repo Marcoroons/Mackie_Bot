@@ -194,6 +194,8 @@ class Bot:
         if last_batch:
             lines.append(f"Research: last batch tested {last_batch['tested']}, promoted {last_batch['promoted']} "
                          f"({str(last_batch.get('ts'))[:16].replace('T', ' ')} UTC)")
+            if last_batch.get("day_error"):
+                lines.append(f"Day trades not tested in it: {str(last_batch['day_error'])[:300]}")
         if factory.get("batch_id"):
             lines.append(f"Research batch waiting since {str(factory.get('submitted'))[:16].replace('T', ' ')} UTC"
                          + (f", collecting it fails: {factory['collect_error'][:200]}" if factory.get("collect_error") else ""))

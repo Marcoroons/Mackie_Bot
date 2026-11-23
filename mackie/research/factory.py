@@ -82,7 +82,7 @@ def submit(store, settings, client=None):
     swing_system = system(SYSTEM, leaderboard_text(trials, len(trials), notes))
     day_system = system(intraday.SYSTEM, intraday.leaderboard_text(day_trials, day_notes))
     schemas = {"swing": anthropic.transform_schema(Proposal.model_json_schema()),
-               "day": anthropic.transform_schema(intraday.DayProposal.model_json_schema())}
+               "day": anthropic.transform_schema(intraday.ask_schema())}
 
     def request(custom_id, content, kind="swing"):
         return {"custom_id": custom_id, "params": {
@@ -137,6 +137,7 @@ def submit(store, settings, client=None):
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(),
                             "submitted_day": now().date().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
+                            "day_requests": len(day_requests),
                             "parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "swing"},
                             "day_parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "day"}})
     print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies, {n_day} of them day trades)")
@@ -151,7 +152,8 @@ def _stuck(store, state):
     sent = state.get("submitted")
     if sent and now() - datetime.fromisoformat(sent) < timedelta(hours=STUCK_HOURS):
         return False
-    rest = {k: v for k, v in state.items() if k not in ("batch_id", "submitted", "submitted_day", "last_poll", "parents", "day_parents")}
+    rest = {k: v for k, v in state.items() if k not in ("batch_id", "submitted", "submitted_day", "last_poll", "parents",
+                                                         "day_parents", "day_requests")}
     dropped = {"batch_id": state["batch_id"], "submitted": sent, "dropped": now().isoformat(),
                "error": state.get("collect_error")}
     store.set_state(STATE, {**rest, "collect_error": None, "dropped": dropped})
@@ -160,6 +162,35 @@ def _stuck(store, state):
                   + (f" ({dropped['error']})" if dropped["error"] else "") + ". It would have blocked every later "
                   "night, so it was dropped and tonight's batch was sent.", store=store)
     return True
+
+
+def _first_line(e):
+    """A validation error in one line: pydantic's start with a count, then one line per field."""
+    lines = [x.strip() for x in str(e).splitlines() if x.strip()]
+    return " ".join(lines[1:3] if len(lines) > 2 else lines)[:200]
+
+
+def _request_error(result):
+    """Why one request in the batch gave no message: Anthropic's own error text when it sent one."""
+    e = getattr(getattr(result, "error", None), "error", None)
+    text = ": ".join(str(x) for x in (getattr(e, "type", None), getattr(e, "message", None)) if x)
+    return text[:240] or f"the request {result.type}"
+
+
+def _nothing_tested(t, sent):
+    """Why a batch tested no strategy of one kind, from where its ideas were lost (the `trace` in collect)."""
+    why = f" ({t['why']})" if t["why"] else ""
+    if not t["requests"]:
+        return f"none of the {sent} requests came back in the batch"
+    if t["failed"] == t["requests"]:
+        return f"all {t['requests']} requests to Claude failed{why}"
+    if not t["proposed"]:
+        return f"Claude's answers held no strategies{why}"
+    if t["rejected"] == t["proposed"]:
+        return f"none of the {t['proposed']} strategies Claude proposed were valid{why}"
+    if t["errors"]:
+        return f"{t['errors']} strategies couldn't be backtested{why}"
+    return f"all {t['proposed'] - t['rejected']} valid strategies had been tested before"
 
 
 def collect(store, settings, load_closes, client=None, force=False, load_days=None):
@@ -185,29 +216,45 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
     parents = {"swing": state.get("parents") or {}, "day": state.get("day_parents") or {}}
     recipes = {"swing": [], "day": []}
     notes, cost, failed = {"swing": [], "day": []}, {"swing": 0.0, "day": 0.0}, 0
+    # Where each kind's ideas were lost on the way to a backtest, and the first reason: research must never again
+    # test nothing of one kind without saying why (see _nothing_tested)
+    trace = {k: {"requests": 0, "failed": 0, "proposed": 0, "rejected": 0, "errors": 0, "tested": 0, "why": None}
+             for k in recipes}
+
+    def lost(kind, stage, why):
+        trace[kind][stage] += 1
+        trace[kind]["why"] = trace[kind]["why"] or str(why)[:240]
+
     for r in client.messages.batches.results(batch_id):
         kind = "day" if r.custom_id.startswith("day") else "swing"
+        trace[kind]["requests"] += 1
         if r.result.type != "succeeded":
             failed += 1
+            lost(kind, "failed", _request_error(r.result))
             continue
         msg = r.result.message
         cost[kind] += _model_cost(model, msg.usage)
         text = next((b.text for b in msg.content if b.type == "text"), "")
         if msg.stop_reason == "refusal" or not text:
             failed += 1
+            lost(kind, "failed", f"Claude gave no answer (stop reason: {msg.stop_reason})")
             continue
         try:
             data = json.loads(text)
         except ValueError:
             failed += 1
+            lost(kind, "failed", f"Claude's answer was cut off or not JSON (stop reason: {msg.stop_reason})")
             continue
         notes[kind].append(str(data.get("notes") or ""))
         improving = "improve" in r.custom_id
         for raw in data.get("recipes") or []:
+            trace[kind]["proposed"] += 1
             try:  # one bad recipe (say, leverage over the cap) doesn't sink the other nine
-                x = (intraday.DayIdea if kind == "day" else Recipe).model_validate(raw)
+                x = intraday.from_claude(raw) if kind == "day" else Recipe.model_validate(raw)
                 recipe = intraday.to_dict(x) if kind == "day" else to_dict(x)
-            except ValueError:
+            except (ValueError, TypeError, AttributeError) as e:
+                lost(kind, "rejected", f"{(raw.get('name') if isinstance(raw, dict) else None) or 'a recipe'} was not valid: "
+                                       f"{_first_line(e)}")
                 continue
             parent = parents[kind].get(x.parent) if x.parent and improving else None
             recipes[kind].append((x.name, x.hypothesis, recipe, parent, "improved" if parent else "claude"))
@@ -223,16 +270,25 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
             day_error = str(e)[:200]
             print(f"research factory: {len(recipes['day'])} day-trade strategies not tested ({day_error})")
     info = {"model": model, "batch_id": batch_id}
+    broken = {"swing": [], "day": []}  # recipes the engine couldn't run: left out, the rest are still tested
     new = score(store, close, recipes["swing"], {**info, "notes": "\n\n".join(notes["swing"])[:6000],
-                                                 "cost": round(cost["swing"], 4)})
+                                                 "cost": round(cost["swing"], 4)}, errors=broken["swing"])
     new_day = []
     if days is not None:
         try:  # the swing half is already saved: a day-trade failure must not leave the batch half collected
             new_day = score(store, days, recipes["day"], {**info, "notes": (DAY_NOTE + "\n\n".join(notes["day"]))[:6000],
-                                                          "cost": round(cost["day"], 4)}, kind="day")
+                                                          "cost": round(cost["day"], 4)}, kind="day", errors=broken["day"])
         except Exception as e:
             day_error = f"{type(e).__name__}: {e}"[:200]
             print(f"research factory: day-trade scoring failed ({day_error})")
+    for kind, tested in (("swing", new), ("day", new_day)):
+        trace[kind]["tested"] = len(tested)
+        for why in broken[kind]:
+            lost(kind, "errors", why)
+    sent_day = state.get("day_requests", trace["day"]["requests"])  # batches sent before this was saved: what came back
+    if not new_day and not day_error and (sent_day or trace["day"]["requests"]):
+        day_error = _nothing_tested(trace["day"], sent_day)
+        print(f"research factory: no day-trade strategy tested ({day_error})")
     everything = new + new_day
     promoted = paper_winners(store, settings, everything)
     total = cost["swing"] + cost["day"]
@@ -243,7 +299,7 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
              "cost": round(today["cost"] + total, 4)}
     last = {"ts": t.isoformat(), "batch_id": batch_id, "tested": len(everything), "promoted": len(promoted),
             "failed_requests": failed, "improved": sum(1 for x in everything if x.get("parent_id")),
-            "day_tested": len(new_day), "day_error": day_error,
+            "day_tested": len(new_day), "day_error": day_error, "kinds": trace,
             "day_promoted": sum(1 for x in new_day if x["status"] == "promoted"), "cost": round(total, 4)}
     store.set_state(STATE, {"today": today, "last": last, "submitted_day": state.get("submitted_day")})
     from ..watchdog import send_digest

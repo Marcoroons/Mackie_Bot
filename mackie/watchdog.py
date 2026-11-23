@@ -28,7 +28,8 @@ RESEARCH_QUIET = timedelta(hours=30)  # research runs once a day; a day and a bi
 OLD_CODE_AFTER = timedelta(minutes=45)
 REMIND = timedelta(hours=24)
 FIXED = {"worker_down": "The Railway worker is running again.", "research_stale": "Research batches are being tested again.",
-         "old_code": "Railway is running the latest code on main.", "schema": "Supabase has every column the code saves."}
+         "old_code": "Railway is running the latest code on main.", "schema": "Supabase has every column the code saves.",
+         "no_day_trades": "Day-trade strategies are being tested again."}
 
 
 def _time(v):
@@ -58,6 +59,7 @@ def digest(store, new, last):
         lines.append(f"Day trades not tested: {last['day_error']}")
     if last.get("failed_requests"):
         lines.append(f"{last['failed_requests']} of Claude's requests came back unusable.")
+    lines += lost(last)
     if stopped:
         lines.append("\nWhere they stopped:")
         order = RULES + sorted(k for k in stopped if k not in RULES and k)
@@ -69,6 +71,19 @@ def digest(store, new, last):
     lines.append(f"\nSo far: {p['tested']} tested, {p['passed_research']} passed every test, {p['on_paper']} on the "
                  f"paper desk, {p['awaiting']} waiting for you, {p['graduated']} approved. Batch cost ${last.get('cost', 0):.2f}.")
     return "\n".join(lines)
+
+
+def lost(last):
+    """One line per kind for the ideas of a batch that never reached a backtest, with the first reason (the trace
+    mackie/research/factory.py collect saves in last["kinds"]). Nothing when every idea was tested."""
+    lines = []
+    for kind, label in (("swing", "Swing"), ("day", "Day trades")):
+        t = (last.get("kinds") or {}).get(kind) or {}
+        parts = [f"{t[k]} {text}" for k, text in (("failed", "requests failed"), ("rejected", "ideas weren't valid"),
+                                                  ("errors", "couldn't be backtested")) if t.get(k)]
+        if parts:
+            lines.append(f"{label} lost on the way: {', '.join(parts)}" + (f". First reason: {t['why']}" if t.get("why") else "."))
+    return lines
 
 
 def send_digest(store, new, last):
@@ -102,6 +117,10 @@ def problems(store, at=None, main=None):
         else:
             why += " No batch is waiting either, so tonight's may not have been sent (see /status)."
         out["research_stale"] = why
+    last = factory.get("last") or {}
+    if last.get("day_error") and not last.get("day_tested"):
+        out["no_day_trades"] = (f"The last research batch tested no day-trade strategies: {str(last['day_error'])[:300]}. "
+                                "Swing strategies are not affected.")
     commit = worker.get("commit")
     if main and main.get("sha") and commit and commit != main["sha"]:
         since = _time(main.get("time"))
@@ -138,3 +157,25 @@ def check(store, at=None, main=None):
     if sent or fixed or state.get("open") != open_:
         store.set_state(STATE, {"open": open_, "checked": at.isoformat()})
     return {"sent": sent, "fixed": fixed}
+
+
+def summary(store):
+    """What the hourly check prints to its log on GitHub: the state of the worker and research in a few plain values,
+    with no keys or account numbers, so a fault can be read there without opening Railway or Supabase."""
+    from .trials import index
+
+    def safe(work):
+        try:
+            return work()
+        except Exception as e:
+            return f"not available ({type(e).__name__}: {e})"[:200]
+
+    worker, factory = safe(lambda: store.get_state("worker") or {}), safe(lambda: store.get_state("research_factory") or {})
+    out = {"worker": {k: worker.get(k) for k in ("heartbeat", "commit")} if isinstance(worker, dict) else worker,
+           "research": {"last": factory.get("last"), "waiting_batch": bool(factory.get("batch_id")),
+                        "sent": factory.get("submitted"), "day_requests": factory.get("day_requests"),
+                        "collect_error": factory.get("collect_error")} if isinstance(factory, dict) else factory,
+           "trials": safe(lambda: dict(Counter((t.get("recipe") or {}).get("engine") or "swing" for t in index(store)))),
+           "factors": safe(lambda: {k: (store.get_state("factors") or {}).get(k) for k in ("loaded", "last_day", "error")}),
+           "missing_columns": safe(lambda: (store.get_state("schema") or {}).get("missing"))}
+    return out
