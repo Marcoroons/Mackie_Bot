@@ -97,6 +97,72 @@ class FakeBroker:
                 "status": "accepted", "client_order_id": None}
 
 
+class FakeSupabase:
+    """A pretend Supabase client for SupabaseStore's reads: tables of rows in memory, the query calls the store
+    uses, and Supabase's cap of 1,000 rows per request. `requests` lists every request made as (table, rows back)."""
+    MAX_ROWS = 1000
+
+    def __init__(self, **tables):
+        self.tables, self.requests = tables, []
+
+    def table(self, name):
+        return _FakeQuery(self, name)
+
+    @classmethod
+    def store(cls, **tables):
+        """A SupabaseStore reading from these tables."""
+        from mackie.store import SupabaseStore
+
+        st = SupabaseStore.__new__(SupabaseStore)
+        st.db, st.missing = cls(**tables), set()
+        return st
+
+
+class _FakeQuery:
+    def __init__(self, db, name):
+        self.db, self.name, self.columns, self.keep, self.sort, self.cut = db, name, "*", [], None, (0, None)
+
+    def select(self, columns="*"):
+        self.columns = columns
+        return self
+
+    def eq(self, column, value):
+        self.keep.append(lambda r: r.get(column) == value)
+        return self
+
+    def in_(self, column, values):
+        self.keep.append(lambda r: r.get(column) in values)
+        return self
+
+    def gte(self, column, value):
+        self.keep.append(lambda r: datetime.fromisoformat(str(r.get(column))) >= datetime.fromisoformat(value))
+        return self
+
+    def order(self, column, desc=False):
+        self.sort = (column, desc)
+        return self
+
+    def range(self, lo, hi):
+        self.cut = (lo, hi + 1)
+        return self
+
+    def limit(self, n):
+        self.cut = (0, n)
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+
+        rows = [r for r in self.db.tables.get(self.name, []) if all(k(r) for k in self.keep)]
+        if self.sort:
+            rows = sorted(rows, key=lambda r: r.get(self.sort[0]), reverse=self.sort[1])
+        rows = rows[self.cut[0]:self.cut[1]][:self.db.MAX_ROWS]
+        if self.columns != "*":
+            rows = [{c.strip(): r.get(c.strip()) for c in self.columns.split(",")} for r in rows]
+        self.db.requests.append((self.name, len(rows)))
+        return SimpleNamespace(data=rows)
+
+
 class FakeScorer:
     def __init__(self, scores):
         self.scores = scores  # symbol -> dict

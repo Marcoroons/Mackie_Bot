@@ -111,6 +111,50 @@ function moneyCard(m) {
     <tbody>${acct}${rows}</tbody></table></div></div>`;
 }
 
+// System health and Risk right now (/api/status). They load on their own, so a slow answer from Alpaca never holds up
+// the rest of Home, and are kept for half a minute, so changing the chart's period doesn't ask again.
+async function loadStatus() {
+  if (state.status && Date.now() - state.statusAt < 30e3) return state.status;
+  try { state.status = await api("/status"); state.statusAt = Date.now(); return state.status; }
+  catch (err) { if (/log in/i.test(err.message)) throw err; return {health: {error: err.message}, risk: {error: err.message}}; }
+}
+const statusSlot = (id, title) => `<div id="${id}"><div class="card"><h3 style="margin-bottom:4px">${title}</h3><div class="loading">Loading...</div></div></div>`;
+function fillStatus() {
+  loadStatus().then(st => {
+    if ($("#home-health")) $("#home-health").innerHTML = healthCard(st.health);
+    if ($("#home-risk")) $("#home-risk").innerHTML = riskCard(st.risk);
+  }).catch(() => {});
+}
+const TONE = {ok: "g", warn: "a", bad: "r", idle: "m"};
+const HEALTH_PILL = {ok: "OK", warn: "Check", bad: "Problem", idle: "Not yet"};
+function healthCard(h) {
+  const tip = "The same checks that send you the Telegram alarms, so the two always agree. Green: working. Amber: worth a look. Red: needs you.";
+  if (!h || h.error || !h.rows) return `<div class="card"><h3 style="margin-bottom:4px">System health</h3><div class="empty">Not available right now${h && h.error ? ` (${esc(h.error)})` : ""}. The rest of the page still works.</div></div>`;
+  const bad = h.rows.filter(r => r.state === "bad").length, warn = h.rows.filter(r => r.state === "warn").length;
+  const overall = bad ? ["r", `${bad} problem${bad > 1 ? "s" : ""}`] : warn ? ["a", `${warn} to check`] : ["g", "All running"];
+  return `<div class="card"><div style="display:flex;align-items:center;gap:8px;margin-bottom:12px"><h3 style="flex:1">System health ${info(tip)}</h3><span class="pill ${overall[0]}">${overall[1]}</span></div>
+    <div class="hlist">${h.rows.map(r => `<div class="hrow ${esc(r.state)}"><b>${esc(r.label)}</b><div class="desc wrap">${esc(r.text)}</div><span class="pill ${TONE[r.state] || "m"}">${HEALTH_PILL[r.state] || ""}</span></div>`).join("")}</div></div>`;
+}
+function riskCard(r) {
+  const tip = "How close the account is to the limits in Settings, measured the same way as the code that enforces them. Green: plenty of room. Amber: close. Red: at or over the limit.";
+  if (!r || r.error || !r.lines) return `<div class="card"><h3 style="margin-bottom:4px">Risk right now</h3><div class="empty">Not available right now${r && r.error ? ` (${esc(r.error)})` : ""}. The rest of the page still works.</div></div>`;
+  const src = r.source || {};
+  const from = src.from === "alpaca" ? "Live from Alpaca" : src.from === "saved" ? `Alpaca couldn't be reached: from the account value saved ${new Date(src.ts).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"})}` : "";
+  const share = v => `${(v * 100).toFixed(1).replace(/\.0$/, "").replace(/^-0$/, "0")}%`;  // 0.545 -> 54.5%, 0.07 -> 7%
+  const line = l => {
+    const t = TONE[l.state] || "m";
+    let figure = `<span class="m">Not available</span>`, width = 0, bar = t;
+    if (l.key === "spy" && l.available) { figure = `${num(l.value)} <span class="m">SPY = 1</span>`; width = Math.min(1, Math.abs(l.value) / 1.5); bar = "ac"; }
+    else if (l.key === "spy" && l.days_needed) { figure = `<span class="m">${l.days} of ${l.days_needed} days</span>`; width = l.days / l.days_needed; }
+    else if (l.available) { figure = `<span class="${t === "g" ? "" : t}">${share(l.value)}</span> <span class="m">of ${share(l.limit)}</span>`; width = Math.min(1, l.used || 0); }
+    return `<div class="rline"><div class="top"><b>${esc(l.label)}</b><span class="fig">${figure}</span></div>
+      <div class="meter ${bar}"><i style="width:${(width * 100).toFixed(1)}%"></i></div><div class="desc wrap">${esc(l.text)}</div></div>`;
+  };
+  return `<div class="card"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px"><h3 style="flex:1;white-space:nowrap">Risk right now ${info(tip)}</h3>${from ? `<span class="m wrap" style="font-size:12px">${esc(from)}</span>` : ""}</div>
+    ${r.halted ? `<div class="err" style="margin-bottom:12px">New trades are stopped: ${esc(r.halted)}. Open positions keep their stops and can still be closed.</div>` : ""}
+    <div class="rgrid">${r.lines.map(line).join("")}</div></div>`;
+}
+
 async function renderHome() {
   const body = $("#home-body");
   const h = await api(`/home?period=${state.period}`);
@@ -128,14 +172,16 @@ async function renderHome() {
   const claude = ask + (latest || (h.claude ? `<div class="card claude"><div class="ac" style="font-weight:600;font-size:13px">Claude's latest research notes</div>
       <p>${esc(h.claude)}</p><a href="#research" class="btn primary" style="display:inline-block;text-decoration:none">Open Research</a></div>` : ""));
   if (h.empty) {
-    body.innerHTML = `<div class="card"><h3>No account history yet</h3><div class="empty">Once the worker has recorded the account, your account value and the S&amp;P comparison appear here.</div></div>
+    body.innerHTML = `${statusSlot("home-health", "System health")}<div class="card"><h3>No account history yet</h3><div class="empty">Once the worker has recorded the account, your account value and the S&amp;P comparison appear here.</div></div>
+      ${statusSlot("home-risk", "Risk right now")}
       <div class="row"><div class="card" style="flex:1"><h3 style="margin-bottom:8px">Who's trading</h3>${trader}</div>${claude ? `<div class="col side">${claude}</div>` : ""}</div>`;
+    fillStatus();
     return;
   }
   const diff = h.spy_value != null ? h.value - h.spy_value : null;
   const ahead = diff != null && diff >= 0;
   const curve = h.curve;
-  body.innerHTML = `<div class="card col" style="gap:20px;padding:28px">
+  body.innerHTML = `${statusSlot("home-health", "System health")}<div class="card col" style="gap:20px;padding:28px">
       <div class="row" style="gap:48px;align-items:flex-start;flex-wrap:wrap">
         <div><div class="label">Your portfolio</div><div class="big">${money(h.value)}</div><b class="${tone(h.change)}">${pct(h.change)} since ${new Date(h.since).toLocaleDateString([], {month: "short", day: "numeric"})}</b></div>
         <div><div class="label">S&amp;P 500 (same money) ${info("What your starting money would be worth if you had simply bought SPY at the start of this period.")}</div><div class="big">${money(h.spy_value)}</div><b class="m">${pct(h.spy_change)}</b></div>
@@ -150,11 +196,13 @@ async function renderHome() {
       <div class="card stat"><div class="label">Open positions</div><div class="v">${h.open_positions}</div><div class="h">Holdings right now</div></div>
       <div class="card stat"><div class="label">Risk used ${info("How much of today's loss limit (in Settings) has been used up. At 100% new trades stop for the day.")}</div><div class="v">${pctPlain(h.risk_used)}</div><div class="h">Of your daily loss limit</div></div>
     </div>
+    ${statusSlot("home-risk", "Risk right now")}
     ${moneyCard(h.money)}
     <div class="row">
       <div class="card" style="flex:1;min-width:0"><div style="display:flex;align-items:center;margin-bottom:8px"><h3 style="flex:1">Who's trading</h3><a href="#strategies" class="ac" style="font-weight:600;font-size:13px;text-decoration:none">Strategies</a></div>${trader}</div>
       <div class="col side"><div class="card"><h3 style="margin-bottom:8px">${h.trades_are_today ? "Today's trades" : "Latest trades"}</h3>${trades}</div>${claude}</div>
     </div>`;
+  fillStatus();
 }
 
 // Strategies

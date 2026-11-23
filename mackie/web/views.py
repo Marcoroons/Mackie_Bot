@@ -39,6 +39,20 @@ def _order_row(o, s):
             "amount": notional}
 
 
+def loss_used(value, last_equity, s):
+    """How much of today's loss limit is used: 0 = none, 1 = the limit is hit and new trades stop for the day."""
+    if not last_equity or value is None:
+        return 0.0
+    return max(0.0, -(value - last_equity) / last_equity) / s.daily_loss_limit
+
+
+def held_at(store, stamp):
+    """The positions saved with the account snapshot taken at `stamp` (the worker saves both with the same time).
+    None are saved while nothing is held, so the newest saved positions can be older than the newest snapshot."""
+    at = _t(stamp)
+    return [p for p in store.recent("position_snapshots", "ts", since=at.to_pydatetime(), limit=200) if _t(p["ts"]) == at]
+
+
 def home(store, s, period="1M"):
     days = PERIODS.get(period, 30)
     since = now() - timedelta(days=days) if days else None
@@ -70,14 +84,11 @@ def home(store, s, period="1M"):
         curve.append([str(r["ts"]), _num(r["equity"]), start * spy / spy0 if spy and spy0 else None])
     last_equity = _num(last.get("last_equity"))
     today_pl = value - last_equity if last_equity else None
-    loss_used = max(0.0, -(today_pl or 0) / last_equity) / s.daily_loss_limit if last_equity else 0.0
-    stamp = (store.recent("position_snapshots", "ts", limit=1) or [{}])[0].get("ts")
     out.update({"value": value, "start": start, "change": value / start - 1 if start else None,
                 "spy_value": spy_value, "spy_change": spy_value / start - 1 if spy_value and start else None,
-                "curve": curve, "today_pl": today_pl, "trades_today": len(today), "risk_used": loss_used,
-                "open_positions": len([p for p in store.recent("position_snapshots", "ts", limit=200)
-                                       if stamp and p["ts"] == stamp]),
-                "since": str(first["ts"])})
+                "curve": curve, "today_pl": today_pl, "trades_today": len(today),
+                "risk_used": loss_used(value, last_equity, s),
+                "open_positions": len(held_at(store, last["ts"])), "since": str(first["ts"])})
     return out
 
 

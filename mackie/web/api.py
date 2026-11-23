@@ -121,6 +121,14 @@ def create_app(settings=None, store=None, broker=None, claude_client=None):
                        if runs else None}
         return h
 
+    @app.get("/api/status", dependencies=guard)
+    def get_status():
+        """Home's "System health" and "Risk right now" panels. Its own route, so changing the chart's period
+        doesn't ask Alpaca for the account again, and a problem here can't stop the rest of Home loading."""
+        from .status import panels
+
+        return panels(store, settings.with_overrides(store), broker)
+
     @app.get("/api/activity", dependencies=guard)
     def get_activity(days: int = 1):
         return activity(store, settings, max(1, min(days, 90)))
