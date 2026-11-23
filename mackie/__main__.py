@@ -23,10 +23,14 @@ def main():
     if args.command == "watchdog":  # GitHub Actions, hourly: only needs Supabase and Telegram
         import os
 
-        from .watchdog import check
+        import json
+
+        from .watchdog import check, summary
 
         main_commit = {"sha": os.environ.get("MAIN_SHA"), "time": os.environ.get("MAIN_TIME")}
-        print(check(make_store(settings), main=main_commit if main_commit["sha"] else None))
+        store = make_store(settings)
+        print(check(store, main=main_commit if main_commit["sha"] else None))
+        print("state: " + json.dumps(summary(store), default=str, indent=1))
         return
     settings.check()
     broker, store = AlpacaBroker(settings), make_store(settings)

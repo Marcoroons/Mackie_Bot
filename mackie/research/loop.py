@@ -335,10 +335,14 @@ def looks(trials, lab=engine):
     return out
 
 
-def score(store, close, recipes, round_info, kind="swing"):
+def score(store, close, recipes, round_info, kind="swing", errors=None):
     """Backtests new recipes [(name, hypothesis, recipe dict[, parent trial id, origin])], saves them as one round
     and promotes the ones that pass every rule. Every trial is kept, with the rule it failed. Returns the new trials.
-    `close` is the daily closes for swing recipes, or the 5-minute days by market for day recipes (kind "day")."""
+    `close` is the daily closes for swing recipes, or the 5-minute days by market for day recipes (kind "day").
+
+    A recipe whose backtest or rules raise is left out, not saved: one recipe the engine can't run must not lose the
+    other 89 tested with it (they are only saved at the end). It is not counted as tried, so it can be proposed again
+    once the engine is fixed. Each one is added to `errors` as "name: what went wrong" for the batch's summary."""
     from .optimise import is_upgrade  # optimise imports this module, so not at the top
 
     lab = intraday if kind == "day" else engine
@@ -347,13 +351,18 @@ def score(store, close, recipes, round_info, kind="swing"):
     round_id = round_row["id"] if round_row else None
 
     seen = {_key(t["recipe"]) for t in trials}
+    errors = [] if errors is None else errors
     new, years = [], []
     for name, hypothesis, recipe, *extra in recipes:
         empty = not recipe.get("markets") if kind == "day" else not recipe["universe"] or not recipe["signals"]
         if empty or _key(recipe) in seen:
             continue
+        try:
+            scores = lab.evaluate(recipe, close)
+        except Exception as e:
+            _could_not(errors, name, "backtest", e)
+            continue
         seen.add(_key(recipe))
-        scores = lab.evaluate(recipe, close)
         new.append({"round_id": round_id, "ts": now(), "name": name, "hypothesis": hypothesis, "recipe": recipe,
                     "train": scores["train"], "validation": scores["validation"], "status": "tested",
                     "parent_id": extra[0] if extra else None, "origin": extra[1] if len(extra) > 1 else "claude"})
@@ -363,10 +372,20 @@ def score(store, close, recipes, round_info, kind="swing"):
     everything = trials + new
     sharpes = [t["validation"]["sharpe"] for t in everything if t.get("validation")]
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
+    broken = set()
     for t, yearly in zip(new, years):
-        t["dsr"] = _dsr(t["validation"], len(seen), spread)
-        t["capacity"] = lab.capacity(t["recipe"], close)
-        t["failed_at"] = gates(t, close, lab, yearly)
+        try:
+            t["dsr"] = _dsr(t["validation"], len(seen), spread)
+            t["capacity"] = lab.capacity(t["recipe"], close)
+            t["failed_at"] = gates(t, close, lab, yearly)
+        except Exception as e:
+            _could_not(errors, t["name"], "rules", e)
+            broken.add(id(t))
+    if errors and len(new) == len(broken) and len(errors) >= 3:
+        # Not one recipe could be tested: the engine or the data is broken, not the recipes. Raising reports it as
+        # that (and a daily batch stays with Claude to be collected again) instead of saving a round of nothing.
+        raise RuntimeError(f"none of the {len(errors)} {kind} recipes could be tested ({errors[0]})")
+    new = [t for t in new if id(t) not in broken]
 
     # The locked test, once per idea: the best version first, so it is the one that takes an unused test
     root, used = roots(trials), looks(trials, lab)
@@ -376,9 +395,14 @@ def score(store, close, recipes, round_info, kind="swing"):
         idea = root.get(t.get("parent_id")) or ("new", id(t))  # a new strategy with no parent starts its own idea
         look = used.get(idea)
         if look is None:
-            t["holdout"] = lab.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
-            beat = _beat_locked(t["holdout"], lab)
-            t["downturns"]["locked"] = downturns.locked(t, close, lab)  # shown only, after the one locked test
+            try:
+                t["holdout"] = lab.evaluate(t["recipe"], close, include_holdout=True)["holdout"]
+                beat = _beat_locked(t["holdout"], lab)
+                t["downturns"]["locked"] = downturns.locked(t, close, lab)  # shown only, after the one locked test
+            except Exception as e:  # left out and not saved, so the idea's one locked test is still unused
+                _could_not(errors, t["name"], "locked test", e)
+                broken.add(id(t))
+                continue
             look = used[idea] = {"id": None, "name": t["name"], "passed": beat, "best": None, "taker": t}
         else:
             beat = look["passed"]  # no second look: the idea's own result stands for every later version
@@ -393,8 +417,9 @@ def score(store, close, recipes, round_info, kind="swing"):
             t["status"], t["failed_at"] = "promoted", None
             if best is None or t["validation"]["sharpe"] > best["validation"]["sharpe"]:
                 look["best"] = t
+    new = [t for t in new if id(t) not in broken]
     took = {id(t) for t in passed}
-    for t in passed + [t for t in new if id(t) not in took]:  # the version that took a test is saved before its borrowers
+    for t in [t for t in passed if id(t) not in broken] + [t for t in new if id(t) not in took]:  # takers before borrowers
         look = borrowed.get(id(t))
         if look and look["id"] is None:
             t["checks"]["locked"]["used_by"] = look["taker"].get("id")
@@ -403,6 +428,13 @@ def score(store, close, recipes, round_info, kind="swing"):
             t["id"] = row["id"]
     print(f"round {round_id} ({kind}): {len(new)} new recipes, {sum(t['status'] == 'promoted' for t in new)} promoted")
     return new
+
+
+def _could_not(errors, name, stage, e):
+    text = f"{name}: {stage} failed, {type(e).__name__}: {e}"[:240]
+    print(f"research: {text}")
+    if errors is not None:
+        errors.append(text)
 
 
 LABEL = ("name", "hypothesis")  # what a strategy is called and why, not what it does

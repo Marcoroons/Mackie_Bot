@@ -92,8 +92,9 @@ def _research(factory, found, at):
     text = (f"The last batch was tested {_since(tested, at)}: {int(last.get('tested') or 0)} strategies tested, "
             f"{int(last.get('promoted') or 0)} passed every test.")
     state = OK
-    if last.get("day_error"):
-        state, text = WARN, f"{text} Its day-trade strategies weren't tested: {str(last['day_error'])[:200]}."
+    if last.get("day_error"):  # red when not one day trade was tested (the alarm's own test), amber when some were
+        state = BAD if "no_day_trades" in found else WARN
+        text = f"{text} Its day-trade strategies weren't tested: {str(last['day_error'])[:300]}."
     if factory.get("batch_id"):
         sent = _time(factory.get("submitted"))
         when = f" (sent {_since(sent, at)})" if sent else ""

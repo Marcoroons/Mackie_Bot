@@ -71,6 +71,40 @@ class DayProposal(BaseModel):
     recipes: list[DayIdea]
 
 
+# The settings that can be left off (null in a stored recipe). Claude writes 0, or "" for text, to leave one off.
+OFF = tuple(k for k, p in DayProposal.model_json_schema()["$defs"]["DayIdea"]["properties"].items() if "anyOf" in p)
+
+
+def ask_schema():
+    """The form Claude fills in for a batch of day-trade ideas: DayProposal's schema with every field required and no
+    "this or null" fields. Anthropic turns the form into a grammar before Claude writes, and each optional or
+    nullable field roughly doubles that grammar. A DayIdea has 17 optional fields and 8 nullable ones (the daily
+    recipe has 2 and 3), which Anthropic can refuse as "Schema is too complex for compilation" even though its
+    published limits (24 and 16) are met; every request then comes back as an error and no day trade is tested.
+    Here Claude writes the default itself and uses 0 (or "") for a setting that is off; from_claude turns those back."""
+    schema = copy.deepcopy(DayProposal.model_json_schema())
+    idea = schema["$defs"]["DayIdea"]
+    for name, p in idea["properties"].items():
+        options = p.pop("anyOf", None)
+        if options:
+            real = next(o for o in options if o.get("type") != "null")
+            text = real["type"] == "string"
+            lo, hi = real.get("minimum"), real.get("maximum")
+            p["type"] = real["type"]
+            said = "null" in p.get("description", "")  # the description already says what leaving it off does
+            p["description"] = (p.get("description", "").replace("null", '""' if text else "0")
+                                + ("" if text and said else '; "" when not used' if text else
+                                   f"; otherwise {lo:g} to {hi:g}" if said else f"; 0 = not used, otherwise {lo:g} to {hi:g}"))
+            p.pop("default", None)
+    idea["required"] = list(idea["properties"])
+    return schema
+
+
+def from_claude(raw):
+    """One idea as Claude wrote it on ask_schema's form, as a DayIdea: 0 and "" on a setting that can be off mean off."""
+    return DayIdea.model_validate({k: None if k in OFF and v in (0, "") else v for k, v in dict(raw).items()})
+
+
 def to_dict(idea):
     """A validated idea as the recipe stored with its trial: DayStrategy fields plus engine "day"."""
     d = idea.model_dump(mode="json", exclude={"hypothesis", "parent", "start", "end", "cost_pct"})
@@ -211,17 +245,19 @@ You build each strategy from fixed pieces:
 - entry rule (with its settings, given as a list of name/value pairs):
 {_catalog()}
 - direction: {"; ".join(f"{k} = {v}" for k, v in DIRECTIONS.items())}
-- stop: stop_pct (% from the entry) or null for the rule's own stop (1% if it has none); trail_pct adds a trailing stop
+- stop: stop_pct (% from the entry) or 0 for the rule's own stop (1% if it has none); trail_pct adds a trailing stop
 - target: {"; ".join(f"{k} = {v}" for k, v in TARGETS.items())}; target_value is the multiple or %
 - timing: entries only between earliest_entry and latest_entry (HH:MM New York time); everything is sold at exit_time
 - day filters: min_gap_pct / max_gap_pct (size of the overnight gap), trend_days (buy only above, short only below
   that many days' average close), min_prev_range_pct (yesterday's high-low range); max_trades_per_day per market
-- hedge (pair_reversion and residual_reversion only, null otherwise): the market every traded market is paired
+- hedge (pair_reversion and residual_reversion only, "" otherwise): the market every traded market is paired
   against. These two rules trade two legs at once (buy one, short the other), so they earn when a gap between related
   markets closes, whichever way the market goes. Pick pairs with an economic link: a stock and its sector ETF (AAPL,
   MSFT, NVDA against XLK; JPM against XLF; XOM against XLE), gold and silver (SLV against GLD), or two index ETFs (QQQ
   against SPY). They pay costs on both legs, so the gap must be wide enough to cover twice the usual costs.
 - markets, 1 to 10 of: {"; ".join(f"{g}: {', '.join(s)}" for g, s in MARKETS.items())}
+- fill in every field of the form. A stop, filter or trend_days you don't want is 0; hedge and parent are "" when
+  not used.
 
 Simulation: 5-minute bars since 2016; a signal is read at a bar's close and the trade enters at the next bar's open;
 the stop is checked before the target on every bar.
