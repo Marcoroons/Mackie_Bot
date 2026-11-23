@@ -15,4 +15,4 @@ jobs:
       - run: pip install -r requirements.txt
       - env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python scripts/day_probe.py msgbatch_01XbCVrYniLaXz1om3RNXbVB
+        run: PYTHONPATH=. python scripts/day_probe.py msgbatch_01XbCVrYniLaXz1om3RNXbVB

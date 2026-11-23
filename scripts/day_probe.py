@@ -5,7 +5,6 @@ import sys
 
 import anthropic
 
-from mackie.config import Settings
 from mackie.research import intraday
 from mackie.research.factory import _request_error
 
