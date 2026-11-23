@@ -55,3 +55,6 @@
   .hrow{grid-template-columns:1fr auto}.hrow .desc{grid-column:1/-1;grid-row:2}.hrow .pill{grid-column:2;grid-row:1}
   .rgrid{grid-template-columns:1fr}
 }
+.reader{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.strip{display:flex;gap:2px;margin:8px 0 6px}.strip i{flex:1;max-width:10px;height:14px;border-radius:2px;background:var(--slate)}
+.strip i.g{background:var(--green)}.strip i.a{background:var(--amber)}.strip i.r{background:var(--red)}

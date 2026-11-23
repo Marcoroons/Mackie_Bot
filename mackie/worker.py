@@ -119,6 +119,12 @@ def nightly(settings, store, broker=None):
             market_update(store, close)
         except Exception:
             print(f"market gauge failed\n{traceback.format_exc(limit=3)}")
+        try:  # which of three states the market is in (mackie/regime.py): a log only, nothing trades on it
+            from .regime import update as reader_update
+
+            reader_update(store, close)
+        except Exception:
+            print(f"market reader failed\n{traceback.format_exc(limit=3)}")
     try:  # yesterday's prices for every strategy on the paper desk, run exactly as coded
         update(store, settings, close, days=days)
         record(store, "paper", close is not None, f"price history failed: {price_error}" if close is None else None)
