@@ -260,8 +260,9 @@ def decide(store, sid, approve, note=""):
 def pipeline(store):
     """How many strategies sit at each stage, for /pipeline and the page."""
     from .research.optimise import near_misses
+    from .trials import index
 
-    trials = store.rows("research_trials", order="id", desc=True)
+    trials = index(store)  # the small columns of every trial, kept in memory (mackie/trials.py)
     items = strategies(store)
     count = lambda st: sum(1 for s in items if s["status"] == st)  # noqa: E731
     ever = {s.get("trial_id") for s in items}

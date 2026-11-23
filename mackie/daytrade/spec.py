@@ -237,34 +237,3 @@ class DayStrategy(BaseModel):
             bits.append(f"trailing stop {self.trail_pct:g}%")
         bits.append(f"enter {self.earliest_entry}-{self.latest_entry}, out by {self.exit_time}")
         return "; ".join(bits)
-
-
-# Plain-English meaning of every number on the results, for the info buttons and for Claude
-METRICS = {
-    "growth": ("Growth per year", "How much $1 grew per year on average, after costs. Compare with buy & hold."),
-    "total_return": ("Total return", "Gain or loss over the whole test period."),
-    "final_10k": ("$10k becomes", "What $10,000 would have turned into over the test period."),
-    "sharpe": ("Sharpe ratio", "Return per unit of risk (yearly average return divided by how much it swings). "
-                               "Above 1 is good, above 2 is excellent. It's the fairest way to compare a day trader, "
-                               "which is out of the market overnight, with buying and holding."),
-    "worst_drop": ("Worst drop", "The biggest fall from a high point to a later low. Tells you the worst losing "
-                                 "streak you'd have had to sit through."),
-    "trades": ("Trades", "Number of trades in the period, across all markets."),
-    "trades_per_year": ("Trades per year", "How often it trades. Fewer than ~20 trades makes every other number "
-                                           "unreliable."),
-    "win_rate": ("Win rate", "Share of trades that made money after costs. A low win rate can still pay if the "
-                             "wins are much bigger than the losses."),
-    "avg_trade": ("Average trade", "Average result per trade after costs. It has to clear the costs comfortably to "
-                                   "survive real trading."),
-    "avg_win": ("Average win", "Average gain on the winning trades."),
-    "avg_loss": ("Average loss", "Average loss on the losing trades."),
-    "profit_factor": ("Profit factor", "Money made on winners divided by money lost on losers. Above 1 means it "
-                                       "made money; 1.3 or more is solid for a day-trading rule."),
-}
-
-SCORE_EXPLAIN = (
-    "Claude earns carrot points for good practice results and prizes for passing the exam. Each test splits the "
-    "period: the first 70% is the practice period Claude can study and tune on, and the last 30% is the exam it "
-    "never sees until it submits. A strategy only passes if it still works on the exam. Points can't change the "
-    "model itself; they're a scoreboard Claude sees every time, together with the lessons it wrote down, so it "
-    "learns from what worked across sessions.")

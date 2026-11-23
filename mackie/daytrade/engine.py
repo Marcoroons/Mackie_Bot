@@ -11,7 +11,7 @@ Rules of the simulation (the same for every strategy):
   open, the stop and target are read on the pair's combined result at each bar's close and filled at the next open
   (there is no high or low for a pair), and costs are charged on both legs. The return is per dollar of both legs.
 
-The period is split in two: the first 70% of days is practice, the last 30% is the exam (see SCORE_EXPLAIN).
+Research scores the result (mackie/research/intraday.py); this file only simulates the trades.
 """
 from dataclasses import dataclass
 
@@ -19,10 +19,6 @@ import numpy as np
 import pandas as pd
 
 from .spec import PAIR_ENTRIES, DayStrategy
-
-EXAM_SHARE = 0.3
-MIN_TRADES = 20       # fewer trades than this and the practice score is 0
-EXAM_MIN_TRADES = 10
 
 
 @dataclass
@@ -308,141 +304,3 @@ def run(strategy, days_by_symbol):
     account = pd.concat(daily, axis=1).fillna(0.0).mean(axis=1).sort_index()
     bench = pd.concat(hold, axis=1).fillna(0.0).mean(axis=1).reindex(account.index).fillna(0.0)
     return account, bench, pd.DataFrame(trades)
-
-
-def stats(daily, trades=None):
-    if daily is None or len(daily) < 5:
-        return {}
-    equity = (1 + daily).cumprod()
-    years = max(len(daily) / 252, 1e-9)
-    sd = daily.std()
-    out = {"growth": float(equity.iloc[-1] ** (1 / years) - 1), "total_return": float(equity.iloc[-1] - 1),
-           "final_10k": float(10_000 * equity.iloc[-1]),
-           "sharpe": float(daily.mean() / sd * np.sqrt(252)) if sd > 0 else 0.0,
-           "worst_drop": float((equity / equity.cummax() - 1).min()), "days": int(len(daily))}
-    if trades is not None:
-        r = trades["return"] if len(trades) else pd.Series(dtype=float)
-        wins, losses = r[r > 0], r[r <= 0]
-        out.update({"trades": int(len(r)), "trades_per_year": float(len(r) / years),
-                    "win_rate": float((r > 0).mean()) if len(r) else 0.0,
-                    "avg_trade": float(r.mean()) if len(r) else 0.0,
-                    "avg_win": float(wins.mean()) if len(wins) else 0.0,
-                    "avg_loss": float(losses.mean()) if len(losses) else 0.0,
-                    "profit_factor": float(wins.sum() / -losses.sum()) if losses.sum() < 0 else (9.99 if len(wins) else 0.0)})
-    return out
-
-
-def split_date(daily):
-    """First day of the exam period."""
-    if len(daily) < 10:
-        return None
-    return daily.index[int(len(daily) * (1 - EXAM_SHARE))]
-
-
-def _slice(daily, bench, trades, lo=None, hi=None):
-    keep = (daily.index >= (lo or daily.index[0])) & (daily.index < (hi or daily.index[-1] + pd.Timedelta(days=1)))
-    d, b = daily[keep], bench[keep]
-    t = trades[(trades["date"] >= d.index[0]) & (trades["date"] <= d.index[-1])] if len(trades) and len(d) else trades.iloc[:0]
-    return d, b, t
-
-
-def practice_score(st, hold, by_market):
-    """Carrot points for a practice result: 0 if there are too few trades, then up to ~100."""
-    if not st or st.get("trades", 0) < MIN_TRADES:
-        return 0, f"fewer than {MIN_TRADES} trades, so the result can't be trusted"
-    pts = np.clip(st["sharpe"], -2, 3) * 20
-    notes = [f"Sharpe {st['sharpe']:.2f} -> {pts:+.0f}"]
-    if st["sharpe"] > hold.get("sharpe", 0):
-        pts += 15
-        notes.append("beats buy & hold's Sharpe +15")
-    pf = float(np.clip((st["profit_factor"] - 1) * 50, -20, 20))
-    pts += pf
-    notes.append(f"profit factor {st['profit_factor']:.2f} -> {pf:+.0f}")
-    if by_market:
-        share = np.mean([m.get("total_return", 0) > 0 for m in by_market.values()])
-        pts += 10 * share
-        notes.append(f"profitable in {share:.0%} of markets -> {10 * share:+.0f}")
-    if st["worst_drop"] < -0.25:
-        pts -= 20
-        notes.append("worst drop beyond -25% -> -20")
-    return int(round(pts)), "; ".join(notes)
-
-
-def exam_verdict(exam, exam_hold, practice):
-    """Pass rules for the exam (all in code): positive in practice, enough trades, Sharpe of at least 0.5 that holds up against practice,
-    and a profit factor above 1.1. Beating buy & hold's Sharpe earns a bonus."""
-    if not exam or exam.get("trades", 0) < EXAM_MIN_TRADES:
-        return False, False, f"fewer than {EXAM_MIN_TRADES} trades in the exam period"
-    reasons = []
-    if not practice or practice.get("sharpe", 0) <= 0:
-        reasons.append("it lost money in practice, so an exam pass would be luck")
-    if exam["sharpe"] < 0.5:
-        reasons.append(f"exam Sharpe {exam['sharpe']:.2f} is below 0.5")
-    if practice and practice.get("sharpe", 0) > 0 and exam["sharpe"] < 0.5 * practice["sharpe"]:
-        reasons.append("exam Sharpe fell to less than half the practice Sharpe (likely overfit)")
-    if exam["profit_factor"] < 1.1:
-        reasons.append(f"exam profit factor {exam['profit_factor']:.2f} is below 1.1")
-    passed = not reasons
-    beat = passed and exam["sharpe"] > exam_hold.get("sharpe", 0)
-    return passed, beat, "; ".join(reasons) or "passed"
-
-
-def curve(daily, points=150):
-    if daily is None or daily.empty:
-        return []
-    equity = 10_000 * (1 + daily).cumprod()
-    step = max(1, len(equity) // points)
-    pts = equity.iloc[::step]
-    if pts.index[-1] != equity.index[-1]:
-        pts = pd.concat([pts, equity.iloc[-1:]])
-    return [[d.strftime("%Y-%m-%d"), round(float(v), 2)] for d, v in pts.items()]
-
-
-def evaluate(strategy, days_by_symbol, include_exam=False, ran=None):
-    """Everything the pages and Claude need about one strategy, as plain JSON-friendly values.
-    The exam slice is only included when asked for. `ran` reuses run()'s output if it's already been computed."""
-    s = strategy if isinstance(strategy, DayStrategy) else DayStrategy.model_validate(strategy)
-    daily, bench, trades = ran or run(s, days_by_symbol)
-    if daily.empty:
-        return {"error": "no bars for these markets and dates"}
-    cut = split_date(daily)
-    pd_, pb, pt = _slice(daily, bench, trades, hi=cut)
-    practice, practice_hold = stats(pd_, pt), stats(pb)
-    by_market = {}
-    for sym in s.markets:
-        mt = pt[pt["symbol"] == sym] if len(pt) else pt
-        if len(mt):
-            r = mt.groupby("date")["return"].apply(lambda x: float(np.prod(1 + x) - 1))
-            by_market[sym] = {"trades": int(len(mt)), "win_rate": float((mt["return"] > 0).mean()),
-                              "total_return": float(np.prod(1 + r) - 1), "avg_trade": float(mt["return"].mean())}
-        else:
-            by_market[sym] = {"trades": 0, "win_rate": 0.0, "total_return": 0.0, "avg_trade": 0.0}
-    score, why = practice_score(practice, practice_hold, by_market)
-    out = {"period": [daily.index[0].strftime("%Y-%m-%d"), daily.index[-1].strftime("%Y-%m-%d")],
-           "exam_starts": cut.strftime("%Y-%m-%d") if cut is not None else None,
-           "practice": practice, "practice_buy_hold": practice_hold, "by_market": by_market,
-           "by_side": {side: {"trades": int((pt["side"] == side).sum()),
-                              "avg_trade": float(pt.loc[pt["side"] == side, "return"].mean())
-                              if (pt["side"] == side).any() else 0.0}
-                       for side in ("long", "short")} if len(pt) else {},
-           "exit_reasons": pt["exit_reason"].value_counts().to_dict() if len(pt) else {},
-           "score": score, "score_breakdown": why}
-    if include_exam:
-        ed, eb, et = _slice(daily, bench, trades, lo=cut)
-        exam, exam_hold = stats(ed, et), stats(eb)
-        passed, beat, verdict = exam_verdict(exam, exam_hold, practice)
-        out.update({"exam": exam, "exam_buy_hold": exam_hold, "passed": passed, "beat_buy_hold": beat,
-                    "verdict": verdict})
-    return out
-
-
-def full_report(strategy, days_by_symbol):
-    """For the dashboard: whole-period stats, both slices, curves and the trade list."""
-    s = strategy if isinstance(strategy, DayStrategy) else DayStrategy.model_validate(strategy)
-    daily, bench, trades = run(s, days_by_symbol)
-    if daily.empty:
-        return None
-    report = evaluate(s, days_by_symbol, include_exam=True, ran=(daily, bench, trades))
-    report.update({"all": stats(daily, trades), "all_buy_hold": stats(bench), "daily": daily, "bench": bench,
-                   "trades": trades, "curve": curve(daily), "bench_curve": curve(bench)})
-    return report

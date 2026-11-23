@@ -2,7 +2,6 @@
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 
 ET = ZoneInfo("America/New_York")
@@ -70,12 +69,6 @@ class FakeBroker:
     def cancel_orders(self, symbol, keep_prefix=None):
         self.orders.append(("cancel", symbol, keep_prefix))
 
-    def bracket_buy(self, symbol, qty, stop_price, target_price, client_order_id=None):
-        self.orders.append(("bracket", symbol, "buy", qty, stop_price, target_price))
-        self._fill(symbol, qty)
-        return {"alpaca_order_id": str(len(self.orders)), "symbol": symbol, "side": "buy", "qty": qty, "notional": None,
-                "status": "accepted", "client_order_id": client_order_id}
-
     def bracket_order(self, symbol, side, qty, stop_price, target_price, client_order_id=None):
         self.orders.append(("bracket", symbol, side, qty, round(stop_price, 2), round(target_price, 2)))
         self._fill(symbol, qty if side == "buy" else -qty)
@@ -138,6 +131,14 @@ class _FakeQuery:
         self.keep.append(lambda r: datetime.fromisoformat(str(r.get(column))) >= datetime.fromisoformat(value))
         return self
 
+    def lt(self, column, value):
+        self.keep.append(lambda r: datetime.fromisoformat(str(r.get(column))) < datetime.fromisoformat(value))
+        return self
+
+    def gt(self, column, value):
+        self.keep.append(lambda r: r.get(column) > value)
+        return self
+
     def order(self, column, desc=False):
         self.sort = (column, desc)
         return self
@@ -158,21 +159,8 @@ class _FakeQuery:
             rows = sorted(rows, key=lambda r: r.get(self.sort[0]), reverse=self.sort[1])
         rows = rows[self.cut[0]:self.cut[1]][:self.db.MAX_ROWS]
         if self.columns != "*":
-            rows = [{c.strip(): r.get(c.strip()) for c in self.columns.split(",")} for r in rows]
+            from mackie.store import _pick
+
+            rows = [_pick(r, self.columns) for r in rows]
         self.db.requests.append((self.name, len(rows)))
         return SimpleNamespace(data=rows)
-
-
-class FakeScorer:
-    def __init__(self, scores):
-        self.scores = scores  # symbol -> dict
-
-    def score(self, symbol, article):
-        return self.scores.get(symbol)
-
-
-def trending_closes(days=300, winner="SPY"):
-    idx = pd.bdate_range("2025-01-01", periods=days)
-    growth = {"SPY": 0.0002, "EFA": 0.0001, "AGG": 0.00005, "SHY": 0.00008}
-    growth[winner] = 0.001
-    return pd.DataFrame({s: 100 * np.exp(np.arange(days) * g) for s, g in growth.items()}, index=idx)

@@ -107,22 +107,6 @@ class AlpacaBroker:
         )
         return _order_dict(order)
 
-    def bracket_buy(self, symbol, qty, stop_price, target_price, client_order_id=None):
-        """Buy with a stop loss and take profit attached, so exits happen at Alpaca even between bot runs."""
-        order = self.trading.submit_order(
-            MarketOrderRequest(
-                symbol=symbol,
-                qty=qty,
-                side=OrderSide.BUY,
-                time_in_force=TimeInForce.DAY,
-                order_class=OrderClass.BRACKET,
-                stop_loss=StopLossRequest(stop_price=round(stop_price, 2)),
-                take_profit=TakeProfitRequest(limit_price=round(target_price, 2)),
-                client_order_id=client_order_id,
-            )
-        )
-        return _order_dict(order)
-
     def bracket_order(self, symbol, side, qty, stop_price, target_price, client_order_id=None):
         """Claude's orders: buy (long) or sell short, with a stop and target that stay at Alpaca until they fill or
         Claude closes the trade (good till cancelled, so they protect overnight positions too)."""

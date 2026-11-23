@@ -35,7 +35,6 @@ h1{font-size:26px;margin:0 0 4px}
 .col{display:flex;flex-direction:column;gap:24px}
 .btn{border:1px solid var(--line);background:var(--card);color:var(--ink);font:600 13px Inter,sans-serif;padding:9px 16px;border-radius:9px;cursor:pointer;white-space:nowrap}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.btn.danger{color:var(--red)}
 .btn:hover{filter:brightness(.97)}
 .seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:4px;gap:4px}
 .seg button{border:0;background:transparent;color:var(--muted);font:600 13px Inter,sans-serif;padding:6px 12px;border-radius:7px;cursor:pointer}
@@ -106,11 +105,6 @@ td:first-child,th:first-child{text-align:left;color:var(--muted)}
 td.new{color:var(--green);font-weight:700}
 .bar{height:6px;border-radius:3px;background:var(--line);flex:1;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--accent);border-radius:3px}
-.composer{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:8px 8px 8px 14px}
-.composer input{flex:1;border:0;background:transparent;color:var(--ink);font:400 14px Inter,sans-serif;outline:none}
-.carrot{display:flex;gap:12px;align-items:center;background:var(--amber-bg);color:var(--amber);border-radius:12px;padding:12px 14px}
-.exp{display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);font-weight:500;font-size:13px}
-.exp span:first-child{flex:1}
 .rule{display:flex;gap:8px;font-size:13px;line-height:1.4}
 .day{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:8px 0 4px}
 .act{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
@@ -124,7 +118,6 @@ td.new{color:var(--green);font-weight:700}
 .set h3{margin-bottom:-6px}
 .conn{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px}
 .conn .f{flex:1}
-.kill{border-color:var(--red-bg)}
 .view{display:none}.view.on{display:flex}
 @media(max-width:1100px){.stats{grid-template-columns:repeat(2,1fr)}.row{flex-direction:column}.side{width:100%}.sgrid{grid-template-columns:1fr}}
 @media(max-width:760px){aside{display:none}main{padding:20px}}

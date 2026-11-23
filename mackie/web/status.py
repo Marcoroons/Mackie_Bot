@@ -138,7 +138,7 @@ def month_spend(store, at=None):
 
     def work():
         runs = store.rows("agent_runs", columns="ts,cost", since=month)
-        rounds = store.rows("research_rounds", columns="ts,cost", since=month)
+        rounds = store.rows("research_rounds", since=month)  # a row a night; whole rows, as cost was added later
         cost = lambda rows: sum(_num(r.get("cost")) or 0.0 for r in rows)  # noqa: E731
         return {"month": f"{month:%B}", "desk": round(cost(runs), 2), "research": round(cost(rounds), 2),
                 "today": round(cost([r for r in runs if (_time(r.get("ts")) or month) >= day]), 2)}

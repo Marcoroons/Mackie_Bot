@@ -56,3 +56,30 @@ def test_sample_thins_a_long_history_in_three_small_requests():
     supabase.db.requests.clear()
     supabase.sample("equity_snapshots", n=200)
     assert [n for _, n in supabase.db.requests] == [1, 1, 200]
+
+
+def test_small_reads_ask_for_small_answers():
+    supabase, memory = both(2500)
+    for store in (supabase, memory):
+        assert [r["id"] for r in store.rows("equity_snapshots", after=2497, columns="id")] == [2498, 2499, 2500]
+        assert store.rows("equity_snapshots", after=2500) == []
+        [oldest] = store.rows("equity_snapshots", order="ts", limit=1)
+        assert oldest["equity"] == 100_000
+        [before] = store.recent("equity_snapshots", before=T0 + timedelta(minutes=100), limit=1)
+        assert before["equity"] == 100_099  # the newest one saved before that minute, not the one saved at it
+        assert store.recent("equity_snapshots", before=T0, limit=1) == []
+        assert len(store.rows("equity_snapshots", limit=1200)) == 1200
+    supabase.db.requests.clear()
+    supabase.rows("equity_snapshots", order="ts", limit=1)
+    supabase.rows("equity_snapshots", limit=1200)
+    assert [n for _, n in supabase.db.requests] == [1, 1000, 200]  # never a full page for a single row
+
+
+def test_one_value_can_be_picked_out_of_a_json_column():
+    rows = [{"id": 1, "recipe": {"engine": "day", "rules": [1, 2]}, "validation": {"sharpe": 1.5}},
+            {"id": 2, "recipe": {"rules": []}, "validation": None}]
+    memory = MemoryStore(verbose=False)
+    memory.tables["trials"] = rows
+    for store in (FakeSupabase.store(trials=rows), memory):
+        assert store.rows("trials", columns="id,recipe->>engine,validation->sharpe") == [
+            {"id": 1, "engine": "day", "sharpe": 1.5}, {"id": 2, "engine": None, "sharpe": None}]

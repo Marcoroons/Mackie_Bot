@@ -74,7 +74,9 @@ def build(store, settings):
 
     f = store.get_state(FACTORY) or {}
     last = f.get("last") or {}
-    trials = store.rows("research_trials", order="id", desc=True, limit=2000)
+    from .trials import index
+
+    trials = index(store)[:2000]
     fresh = bool(last.get("ts")) and _as_time(last["ts"]) >= since
     promoted = [x["name"] for x in trials if x.get("status") == "promoted" and x.get("ts") and _as_time(x["ts"]) >= since]
     lines.append("")

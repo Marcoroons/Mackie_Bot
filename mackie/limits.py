@@ -28,10 +28,6 @@ TOOL = {"name": "propose_limit_change",
                                                         "value would have changed"}},
             "required": ["limit", "value", "reason"]}}
 
-PROMPT = ("If a safety limit keeps getting in the way of good trades, or looks too loose for the risk you see, you may "
-          "call propose_limit_change once with the evidence. marco decides; until then the limit stands and you work "
-          "within it.")
-
 
 def show(key, value):
     if key in WHOLE:

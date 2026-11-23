@@ -8,6 +8,7 @@ from ..store import now
 
 ET = ZoneInfo("America/New_York")
 PERIODS = {"1W": 7, "1M": 30, "1Y": 365, "All": None}
+CHART_POINTS = 240  # most points on Home's chart, whatever the period
 # Who placed an order. The first three are the old code bots (removed in Nov 2026); their past orders keep the names.
 BOT_NAMES = {"intraday": "Minute trader", "weekly": "Weekly rotation", "news": "News reader", "claude": "Claude",
              "strategies": "Approved strategies"}
@@ -53,10 +54,36 @@ def held_at(store, stamp):
     return [p for p in store.recent("position_snapshots", "ts", since=at.to_pydatetime(), limit=200) if _t(p["ts"]) == at]
 
 
+class _KeySnapshots:
+    """The store as money_split (mackie/executor.py) reads it. It asks for the whole account history, which Supabase
+    cuts to the newest 1,000 snapshots (about two and a half trading days), so "this month" and "since start" were
+    measured from a few days ago. It only uses four of those rows: the first ever, the last before this month, the
+    last before today and the newest. This answers that one read with exactly those, in four small requests."""
+
+    def __init__(self, store, t):
+        self.store = store
+        self.day = t.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def recent(self, table, ts_col="ts", since=None, limit=500, **more):
+        if table != "equity_snapshots" or since is not None or more:
+            return self.store.recent(table, ts_col, since=since, limit=limit, **more)
+        read = self.store.recent
+        rows = (read(table, ts_col, limit=1) + read(table, ts_col, before=self.day, limit=1)
+                + read(table, ts_col, before=self.day.replace(day=1), limit=1)
+                + self.store.rows(table, order=ts_col, limit=1))
+        return list({r.get("id", i): r for i, r in enumerate(rows)}.values())
+
+
 def home(store, s, period="1M"):
     days = PERIODS.get(period, 30)
-    since = now() - timedelta(days=days) if days else None
-    eq = list(reversed(store.recent("equity_snapshots", "ts", since=since, limit=20000)))
+    at = now()
+    since = at - timedelta(days=days) if days else None
+    # The whole period, thinned as it is read: the worker saves a value every minute the market is open, and
+    # Supabase returns at most 1,000 rows a request, so reading every row only ever reached back a few days.
+    eq = store.sample("equity_snapshots", "ts", since=since, n=CHART_POINTS, columns="id,ts,equity,spy_price,last_equity")
     out = {"period": period}
     orders = [o for o in store.recent("orders", "submitted_at", limit=50) if o.get("status") != "rejected_by_risk"]
     today = [o for o in orders if _t(o["submitted_at"]) >= _today_start()]
@@ -67,7 +94,7 @@ def home(store, s, period="1M"):
     try:  # where the money comes from: the Claude desk and each approved strategy (mackie/executor.py)
         from ..executor import money_split
 
-        out["money"] = money_split(store)
+        out["money"] = money_split(_KeySnapshots(store, at), at)
     except Exception as e:  # the split is nice to have; the home page must still load
         out["money"] = {"error": str(e)[:200]}
     if not eq:
@@ -77,9 +104,8 @@ def home(store, s, period="1M"):
     value, start = _num(last["equity"]), _num(first["equity"])
     spy0, spy1 = _num(first.get("spy_price")), _num(last.get("spy_price"))
     spy_value = start * spy1 / spy0 if spy0 and spy1 else None
-    step = max(1, len(eq) // 200)
     curve = []
-    for r in eq[::step] + ([eq[-1]] if (len(eq) - 1) % step else []):
+    for r in eq:
         spy = _num(r.get("spy_price"))
         curve.append([str(r["ts"]), _num(r["equity"]), start * spy / spy0 if spy and spy0 else None])
     last_equity = _num(last.get("last_equity"))
@@ -132,13 +158,13 @@ def activity(store, s, days=1):
 def claude_page(store, s, broker=None):
     """Everything the Claude page shows: its plan, decisions with reasons, lessons, positions and what it costs."""
     from ..agent.trader import et_day_start, proposals, spent_today
+    from .status import month_spend  # reads every run this month, however many: one request stops at 1,000
 
     day = et_day_start()
     journal = store.recent("agent_journal", limit=300)
     plans = [j for j in journal if j.get("kind") == "plan" and (j.get("desk") or "stocks") == "stocks"]
     runs = [r for r in store.recent("agent_runs", limit=120)
             if r.get("kind") != "chat" and (r.get("desk") or "stocks") == "stocks"][:60]  # the crypto desk is parked
-    month = day.replace(day=1)
     trades = [dict(_order_row(o, s), details=o.get("details")) for o in store.recent("orders", "submitted_at", limit=300)
               if o.get("bot") == "claude"][:40]
     state = store.get_state("claude")
@@ -178,8 +204,7 @@ def claude_page(store, s, broker=None):
         "report": next(({"ts": j.get("ts"), "text": j.get("text")} for j in journal if j.get("kind") == "report"), None),
         "last_run": last and {"ts": last.get("ts"), "kind": last.get("kind"), "status": last.get("status"), "desk": last.get("desk") or "stocks"},
         "trades": trades, "positions": positions,
-        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend,
-                  "month": round(sum(float(r.get("cost") or 0) for r in store.recent("agent_runs", since=month, limit=5000)), 2)},
+        "spend": {"today": spent_today(store), "cap": s.agent_daily_spend, "month": month_spend(store)["desk"]},
     }
 
 
@@ -250,9 +275,10 @@ def _factory(store, s):
     from ..research.factory import STATE
     from ..research.intraday import is_day
     from ..research.optimise import near_misses
+    from ..trials import index
 
     state = store.get_state(STATE) or {}
-    trials = store.rows("research_trials", order="id", desc=True, limit=2000)
+    trials = index(store)
     by_id = {t.get("id"): t for t in trials}
     sharpe = lambda t: (t.get("validation") or {}).get("sharpe")  # noqa: E731
     better = [{"name": t["name"], "parent": by_id[t["parent_id"]]["name"], "how": t.get("origin"),
@@ -332,10 +358,11 @@ def _on_paper(store):
 def research_list(store, kind="all", status="all", q="", sort="validation", offset=0, limit=50):
     """Every strategy tested, filtered and sorted, with counts for the filter chips."""
     from ..research.optimise import near_misses
+    from ..trials import full, index
 
-    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
+    trials = index(store)  # the small columns of every trial: enough to filter, sort, rank and count
     ranks, paper = _ranks(trials), _on_paper(store)
-    near = {t["id"] for t in near_misses(trials, 10_000)}
+    near = {t["id"] for t in near_misses(trials, len(trials))}
 
     def keep(t):
         if kind in ("swing", "day") and _kind(t) != kind:
@@ -359,9 +386,11 @@ def research_list(store, kind="all", status="all", q="", sort="validation", offs
               "day": sum(_kind(t) == "day" for t in trials),
               "promoted": sum(t.get("status") == "promoted" for t in trials), "near": len(near),
               "improved": sum(1 for t in trials if t.get("parent_id"))}
+    shown = picked[offset:offset + limit]
+    whole = full(store, [t.get("id") for t in shown])  # every column, for just the rows on this page
     return {"total": len(picked), "counts": counts,
-            "items": [{**_research_row(t, ranks.get(t.get("id")), paper.get(t.get("id"))), "near": t.get("id") in near}
-                      for t in picked[offset:offset + limit]]}
+            "items": [{**_research_row(whole.get(t.get("id"), t), ranks.get(t.get("id")), paper.get(t.get("id"))),
+                       "near": t.get("id") in near} for t in shown]}
 
 
 def _checks(t):
@@ -438,13 +467,15 @@ def _factors(t):
 def research_detail(store, trial_id):
     """One strategy: what it does, every score, how it ranks, where it came from and what came of it."""
     from ..research import factory, intraday
+    from ..trials import full, index
 
-    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
-    t = next((x for x in trials if x.get("id") == trial_id), None)
+    t = full(store, [trial_id]).get(trial_id)  # read by its id, so any trial opens however many came after it
     if t is None:
         return None
+    trials = index(store)
     ranks, paper = _ranks(trials), _on_paper(store)
-    by_id = {x.get("id"): x for x in trials}
+    children = [x.get("id") for x in trials if x.get("parent_id") == trial_id]
+    by_id = full(store, children + [t.get("parent_id")])
     try:
         rules = intraday.describe(t["recipe"]) if _kind(t) == "day" else factory.describe(t["recipe"])
     except Exception:
@@ -456,16 +487,16 @@ def research_detail(store, trial_id):
             "scores": {k: t.get(k) for k in ("train", "validation", "holdout") if t.get(k)},
             "checks": _checks(t), "capacity": t.get("capacity"), "factors": _factors(t),
             "parent": _research_row(by_id[t["parent_id"]]) if t.get("parent_id") in by_id else None,
-            "children": [_research_row(x, ranks.get(x.get("id")), paper.get(x.get("id")))
-                         for x in trials if x.get("parent_id") == trial_id]}
+            "children": [_research_row(by_id[i], ranks.get(i), paper.get(i)) for i in children if i in by_id]}
 
 
 def rule_checks(store):
     """The Research page's checks on the rules: the pass-rate funnel, the known strategies, and the shadows."""
     from ..paper import strategies
     from ..research.checks import CALIBRATION, funnel, shadow_report
+    from ..trials import index
 
-    trials = store.rows("research_trials", order="id", desc=True, limit=10_000)
+    trials = index(store)
     shadows = [{"id": x["id"], "trial_id": x.get("trial_id"), "name": x["name"], "kind": x["kind"], "status": x["status"],
                 "failed_at": x.get("failed_at"), "months": x.get("months", 0), "growth": (x.get("stats") or {}).get("growth"),
                 "spy_growth": (x.get("stats") or {}).get("spy_growth"), "verdict": x.get("verdict")}
@@ -479,11 +510,13 @@ def paper_cards(store, s):
     explained rule by rule, with its research scores and how it's doing on paper."""
     from ..paper import strategies
     from ..research.explain import explain
+    from ..trials import full
 
-    trials = {t.get("id"): t for t in store.rows("research_trials")}
     by_id = {x["id"]: x for x in strategies(store)}
+    items = _paper_desk(store, s)["strategies"]
+    trials = full(store, [item.get("trial_id") for item in items])  # only the trials these strategies came from
     out = []
-    for item in _paper_desk(store, s)["strategies"]:
+    for item in items:
         raw = by_id.get(item["id"]) or {}
         t = trials.get(item.get("trial_id")) or {}
         v, h = t.get("validation") or {}, t.get("holdout") or {}
