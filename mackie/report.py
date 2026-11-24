@@ -33,6 +33,62 @@ def _stocks(store, since):
             "spy_pct": _pct(last.get("spy_price"), first.get("spy_price"))}
 
 
+SHOW = 8  # paper strategies listed by name; the rest are counted
+
+
+def _strategy_of(order):
+    return str(((order.get("details") or {}) if isinstance(order.get("details"), dict) else {}).get("strategy") or "").strip()
+
+
+def being_tested(store, orders):
+    """Lines saying which strategies are being tested and how: the Claude desk's playbook (judgment rules agreed in
+    the desk chat, never backtested), the research strategies on the paper desk (run exactly as coded) and the
+    shadow desk (failed one research rule, run to check that rule). `orders` are the desk's trades in the last day."""
+    from .agent.trader import active_playbook
+    from .paper import strategies
+
+    out = ["Being tested:"]
+    book = active_playbook(store)
+    used = {}
+    for o in orders:
+        used[_strategy_of(o).lower()] = used.get(_strategy_of(o).lower(), 0) + 1
+    if book:
+        out.append("Claude desk playbook (agreed in the desk chat, run on Claude's judgment, never backtested):")
+        for p in book:
+            n = sum(v for k, v in used.items() if k and (k in p["name"].lower() or p["name"].lower() in k))
+            out.append(f"- {p['name']}: {n} trade{'' if n == 1 else 's'} in the last day")
+    mine = used.get("", 0)
+    if mine:
+        out.append(f"- Claude's own calls (no playbook strategy): {mine} trade{'' if mine == 1 else 's'}")
+    items = strategies(store)
+    paper = sorted([s for s in items if s.get("status") in ("paper", "awaiting")],
+                   key=lambda s: -float((s.get("stats") or {}).get("growth") or 0))
+    if paper:
+        out.append(f"Paper desk (passed every research rule, run exactly as coded): {len(paper)}")
+        for s in paper[:SHOW]:
+            st = s.get("stats") or {}
+            perf = (f"{100 * st['growth']:+.1f}% vs SPY {100 * float(st.get('spy_growth') or 0):+.1f}%, "
+                    f"{st.get('trades', 0)} trades" if st.get("growth") is not None else "no paper days yet")
+            wait = ", waiting for your decision" if s.get("status") == "awaiting" else ""
+            m = s.get("months", 0)
+            out.append(f"- {s.get('name')} ({s.get('kind', 'swing')}, {m} month{'' if m == 1 else 's'} on paper): {perf}{wait}")
+        if len(paper) > SHOW:
+            out.append(f"- and {len(paper) - SHOW} more (Strategies page)")
+    shadow = [s for s in items if s.get("status") == "shadow"]
+    if shadow:
+        out.append(f"Shadow desk (failed one research rule, run to check that rule): {len(shadow)}")
+    if not (book or mine or paper or shadow):
+        out.append("- nothing yet")
+    from .agent.gate import latest
+
+    g = latest(store)
+    held = [c["name"] for c in (g or {}).get("calls", {}).values() if c["call"] == "hold"]
+    if held:
+        out.append(f"Gate ({g['date']}, market {g['reader']['state']}) held: " + ", ".join(held[:5])
+                   + (f" and {len(held) - 5} more" if len(held) > 5 else ""))
+    return out
+
+
 def build(store, settings):
     """Returns (report text, numbers to remember for tomorrow: none since the crypto desk was parked)."""
     from .research.factory import STATE as FACTORY
@@ -62,9 +118,12 @@ def build(store, settings):
         lines.append(f"Trades ({len(orders)}):")
         for o in sorted(orders, key=lambda o: _as_time(o.get("submitted_at")))[:12]:
             why = str(o.get("reason") or "")[:90]
-            lines.append(f"- {o.get('side')} {o.get('symbol')}" + (f" ({why})" if why else ""))
+            tag = _strategy_of(o)
+            lines.append(f"- {o.get('side')} {o.get('symbol')}" + (f" [{tag}]" if tag else "")
+                         + (f" ({why})" if why else ""))
     else:
         lines.append("Trades: none in the last day")
+    lines += [""] + being_tested(store, orders)
 
     review = next((j for j in store.recent("agent_journal", since=since, limit=300)
                    if j.get("kind") == "review" and (j.get("desk") or "stocks") == "stocks"), None)
