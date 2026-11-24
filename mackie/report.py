@@ -53,10 +53,13 @@ def being_tested(store, orders):
     for o in orders:
         used[_strategy_of(o).lower()] = used.get(_strategy_of(o).lower(), 0) + 1
     if book:
-        out.append("Claude desk playbook (agreed in the desk chat, run on Claude's judgment, never backtested):")
+        from .research.playbook_tests import label
+
+        out.append("Claude desk playbook (agreed in the desk chat, run on Claude's judgment; each is backtested by "
+                   "research, and paused if it fails):")
         for p in book:
             n = sum(v for k, v in used.items() if k and (k in p["name"].lower() or p["name"].lower() in k))
-            out.append(f"- {p['name']}: {n} trade{'' if n == 1 else 's'} in the last day")
+            out.append(f"- {p['name']} ({label(p)}): {n} trade{'' if n == 1 else 's'} in the last day")
     mine = used.get("", 0)
     if mine:
         out.append(f"- Claude's own calls (no playbook strategy): {mine} trade{'' if mine == 1 else 's'}")

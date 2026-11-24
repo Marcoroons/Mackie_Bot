@@ -65,7 +65,9 @@ check costs real money in API calls, so look up what you need for a decision, no
 marco can steer you three ways, all shown in <context>:
 - playbook: strategies you and marco agreed on in your desk chat. Run every active one at each check, at the same
   time, alongside your own judgement: when a strategy's setup is there, trade it by its rules and pass its name as
-  place_trade's strategy. When none fits, your own trades are fine too (leave strategy empty).
+  place_trade's strategy. When none fits, your own trades are fine too (leave strategy empty). Each one's
+  `backtest` says how research's backtest of it went: one still untested is unproven, so size it small. One that
+  failed research is paused by code unless marco turned it back on.
 - marcos_instructions: standing instructions he typed in the app. Follow them unless they would break the safety net.
 - Approvals: approval_mode is normally "auto": place_trade trades at once and marco gets your report on his phone.
   When approval_mode is "ask", place_trade doesn't trade. It sends marco a proposal with your full report,
@@ -242,8 +244,8 @@ class ClaudeTrader:
             "your_recent_trades": trades,
             "spent_on_claude_today": f"${spent_today(self.store, self.DESK):.2f} of ${self.daily_cap:.2f}",
             "approval_mode": self.s.approval_mode,
-            "playbook": [{k: p.get(k) for k in ("id", "name", "rules", "symbols", "hold", "why")}
-                         for p in active_playbook(self.store, self.DESK)],
+            "playbook": [{**{k: p.get(k) for k in ("id", "name", "rules", "symbols", "hold", "why")},
+                          "backtest": _tested(p)} for p in active_playbook(self.store, self.DESK)],
             "marcos_instructions": (self.store.get_state("claude_instructions") or {}).get("text") or "none",
             "waiting_for_marco": [{k: p.get(k) for k in ("id", "symbol", "direction", "dollars", "hold", "reason",
                                                           "expires_at")} for p in pending_proposals(self.store)],
@@ -513,6 +515,12 @@ def _market(store):
 
     g = current(store)
     return {k: g.get(k) for k in ("level", "text", "as_of", "spy_vs_200d", "swings_vs_usual", "spy_from_high")} if g else "not measured yet"
+
+
+def _tested(p):
+    from ..research.playbook_tests import label
+
+    return label(p)
 
 
 def _reader(store):

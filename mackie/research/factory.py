@@ -128,16 +128,20 @@ def submit(store, settings, client=None):
                                                f"on: {intraday.FOCUS[(day + i) % len(intraday.FOCUS)]}. Don't repeat a "
                                                "recipe already tried.", "day")
                      for i in range(n_day - len(day_requests))]
-    requests += day_requests
+    from . import playbook_tests  # the Claude desk's playbook strategies, backtested once per version of their rules
+
+    tests = playbook_tests.requests(store)
+    requests += day_requests + [request(cid, text, k) for cid, k, text, _ in tests]
     looked = [t for t, _ in wins + day_wins]
     optimise.mark_looked(store, looked)
     misses += day_misses + looked
     batch = client.messages.batches.create(requests=requests)
     marco_ideas.mark_sent(store, [i["id"] for i in suggested], batch.id)
+    playbook_tests.mark_sent(store, [x[3] for x in tests], batch.id)
     store.set_state(STATE, {**state, "batch_id": batch.id, "submitted": now().isoformat(),
                             "submitted_day": now().date().isoformat(), "model": settings.research_model,
                             "asked_for": n * per, "last_poll": None, "improving": len(misses),
-                            "day_requests": len(day_requests),
+                            "day_requests": len(day_requests) + sum(1 for x in tests if x[1] == "day"),
                             "parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "swing"},
                             "day_parents": {t["name"]: t["id"] for t in misses if kind_of(t) == "day"}})
     print(f"research factory: batch {batch.id} sent ({n} requests x {per} strategies, {n_day} of them day trades)")
@@ -225,12 +229,21 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
         trace[kind][stage] += 1
         trace[kind]["why"] = trace[kind]["why"] or str(why)[:240]
 
+    from . import playbook_tests
+
+    # The playbook strategies tested in this batch: {id: {"names": versions proposed, "notes": [...], "error": why}}
+    tested_pb = {}
     for r in client.messages.batches.results(batch_id):
         kind = "day" if r.custom_id.startswith("day") else "swing"
         trace[kind]["requests"] += 1
+        pid = playbook_tests.playbook_id(r.custom_id)
+        if pid is not None:
+            tested_pb[pid] = {"names": set(), "notes": [], "error": None}
         if r.result.type != "succeeded":
             failed += 1
             lost(kind, "failed", _request_error(r.result))
+            if pid is not None:
+                tested_pb[pid]["error"] = _request_error(r.result)
             continue
         msg = r.result.message
         cost[kind] += _model_cost(model, msg.usage)
@@ -246,6 +259,8 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
             lost(kind, "failed", f"Claude's answer was cut off or not JSON (stop reason: {msg.stop_reason})")
             continue
         notes[kind].append(str(data.get("notes") or ""))
+        if pid is not None:
+            tested_pb[pid]["notes"].append(str(data.get("notes") or ""))
         improving = "improve" in r.custom_id
         for raw in data.get("recipes") or []:
             trace[kind]["proposed"] += 1
@@ -257,7 +272,10 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
                                        f"{_first_line(e)}")
                 continue
             parent = parents[kind].get(x.parent) if x.parent and improving else None
-            recipes[kind].append((x.name, x.hypothesis, recipe, parent, "improved" if parent else "claude"))
+            recipes[kind].append((x.name, x.hypothesis, recipe, parent,
+                                  "playbook" if pid is not None else "improved" if parent else "claude"))
+            if pid is not None:
+                tested_pb[pid]["names"].add(x.name)
 
     close = load_closes()  # if this fails (Yahoo down), the batch stays and is collected next time
     days, day_error = None, None
@@ -290,6 +308,11 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
         day_error = _nothing_tested(trace["day"], sent_day)
         print(f"research factory: no day-trade strategy tested ({day_error})")
     everything = new + new_day
+    if tested_pb:
+        try:  # each playbook strategy's result: passed, failed (paused) or not testable; errors go round again
+            _playbook_results(store, tested_pb, everything)
+        except Exception as e:
+            print(f"research factory: saving playbook results failed ({e})")
     promoted = paper_winners(store, settings, everything)
     total = cost["swing"] + cost["day"]
     day = t.date().isoformat()
@@ -306,6 +329,26 @@ def collect(store, settings, load_closes, client=None, force=False, load_days=No
 
     send_digest(store, everything, last)  # what was tested and where it stopped, on Telegram (no Claude spend)
     return everything
+
+
+def _playbook_results(store, tested_pb, everything):
+    from . import playbook_tests
+
+    results, again = {}, {}
+    for pid, got in tested_pb.items():
+        trials = [x for x in everything if x.get("name") in got["names"]]
+        if trials:
+            results[pid] = {"trials": trials}
+        elif got["error"]:
+            again[pid] = got["error"]
+        elif got["names"]:  # versions were proposed but none could be run (minute bars down, a broken recipe)
+            again[pid] = "its versions couldn't be backtested this time"
+        else:  # Claude couldn't build it from research's pieces
+            results[pid] = {"trials": [], "notes": got["notes"]}
+    for pid in playbook_tests.retry(store, list(again), "; ".join(set(again.values()))) if again else []:
+        results[pid] = {"trials": [], "notes": [f"tried {playbook_tests.MAX_TRIES} times: {again[pid]}"]}
+    if results:
+        playbook_tests.resolve(store, results)
 
 
 def paper_winners(store, settings, new):
