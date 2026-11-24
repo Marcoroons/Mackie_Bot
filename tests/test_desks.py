@@ -394,8 +394,9 @@ def test_daily_report_says_what_is_being_tested(monkeypatch):
         {"id": 10, "name": "Gone D", "kind": "swing", "status": "retired"}]})
     text, _ = report.build(store, settings())
     assert "- buy SPY [Opening Range Breakout - test phase (carrots)] (ORB long)" in text
-    assert "never backtested" in text and "- Opening Range Breakout - test phase (carrots): 1 trade in the last day" in text
-    assert "- Gap fade: 0 trades" in text and "Old idea" not in text
+    assert "backtested by research" in text
+    assert "- Opening Range Breakout - test phase (carrots) (untested, backtest queued): 1 trade in the last day" in text
+    assert "- Gap fade (untested, backtest queued): 0 trades" in text and "Old idea" not in text
     assert "- Claude's own calls (no playbook strategy): 1 trade" in text
     assert "Paper desk (passed every research rule, run exactly as coded): 2" in text
     assert "- Trend A (swing, 1 month on paper): +2.1% vs SPY +1.0%, 4 trades" in text
