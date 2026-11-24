@@ -370,3 +370,34 @@ def test_supabase_saves_skip_columns_the_database_does_not_have_yet():
     assert any(r.get("bot") == "schema" for r in db.saved)
     st.update("research_trials", {"id": 1}, {"checks": {}, "status": "promoted"})
     assert db.saved[-1] == {"status": "promoted"}
+
+
+def test_daily_report_says_what_is_being_tested(monkeypatch):
+    from mackie import report
+    from mackie.agent import desk as desk_mod
+
+    store = MemoryStore(verbose=False)
+    t = crypto_desk.now()
+    desk_mod.save_playbook(store, [
+        {"id": 1, "name": "Opening Range Breakout - test phase (carrots)", "status": "active", "desk": "stocks"},
+        {"id": 2, "name": "Gap fade", "status": "active", "desk": "stocks"},
+        {"id": 3, "name": "Old idea", "status": "paused", "desk": "stocks"}])
+    store.insert("orders", {"submitted_at": t - timedelta(hours=2), "bot": "claude", "symbol": "SPY", "side": "buy",
+                            "reason": "ORB long", "details": {"strategy": "Opening Range Breakout - test phase (carrots)"}})
+    store.insert("orders", {"submitted_at": t - timedelta(hours=1), "bot": "claude", "symbol": "NVDA", "side": "buy",
+                            "reason": "pullback", "details": {"strategy": None}})
+    store.set_state("paper_desk", {"strategies": [
+        {"id": 7, "name": "Trend A", "kind": "swing", "status": "paper", "months": 1,
+         "stats": {"growth": 0.021, "spy_growth": 0.01, "trades": 4}},
+        {"id": 8, "name": "Fade B", "kind": "day", "status": "awaiting", "months": 3, "stats": {}},
+        {"id": 9, "name": "Shadow C", "kind": "swing", "status": "shadow"},
+        {"id": 10, "name": "Gone D", "kind": "swing", "status": "retired"}]})
+    text, _ = report.build(store, settings())
+    assert "- buy SPY [Opening Range Breakout - test phase (carrots)] (ORB long)" in text
+    assert "never backtested" in text and "- Opening Range Breakout - test phase (carrots): 1 trade in the last day" in text
+    assert "- Gap fade: 0 trades" in text and "Old idea" not in text
+    assert "- Claude's own calls (no playbook strategy): 1 trade" in text
+    assert "Paper desk (passed every research rule, run exactly as coded): 2" in text
+    assert "- Trend A (swing, 1 month on paper): +2.1% vs SPY +1.0%, 4 trades" in text
+    assert "- Fade B (day, 3 months on paper): no paper days yet, waiting for your decision" in text
+    assert "Shadow desk (failed one research rule, run to check that rule): 1" in text and "Gone D" not in text
