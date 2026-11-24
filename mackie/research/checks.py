@@ -20,7 +20,7 @@ from ..store import now
 
 RULES = ["validation", "money", "walk_forward", "consistency", "params", "prop", "dsr", "robust", "costs", "monte_carlo",
          "downturn", "holdout"]  # the order loop.gates checks them in
-LABELS = {"validation": "Beat SPY in the test years", "money": "Earn 4% a year above cash",
+LABELS = {"validation": "Steady profit in the test years", "money": "Earn 4% a year above cash",
           "walk_forward": "Hold up in the test years", "consistency": "Make money most years", "params": "Few settings",
           "prop": "Fit prop-firm limits",
           "dsr": "Not luck (deflated Sharpe)", "robust": "Survive 20% nudges", "costs": "Survive double costs",

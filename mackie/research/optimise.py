@@ -30,7 +30,7 @@ from collections import Counter
 from . import engine
 from .loop import MAX_PARAMS, _key, score, why_failed
 
-NEAR = 0.85           # validation Sharpe at least this share of SPY's counts as a near-miss
+NEAR = 0.85           # validation Sharpe at least this share of the floor (loop._bar) counts as a near-miss
 MAX_CHILDREN = 3      # stop working on a strategy once it has this many improved versions
 TUNE_PER_NIGHT = 20   # near-misses the code tunes each night
 MAX_EVALS = 60        # backtests per near-miss while tuning
@@ -44,8 +44,8 @@ TUNE_WINNERS = 5      # winners the code tunes each night
 WINNER_CHILDREN = 6   # stop improving a winner once it has this many improved versions
 
 REASONS = {"no_result": "it never took a position",
-           "validation": "its validation-years Sharpe didn't beat SPY's (or, for a day trade, it traded too rarely "
-                         "or its Sharpe was under 1.0)",
+           "validation": "its validation-years Sharpe was under the floor (0.5 swing, 1.0 day), SPY's move explained "
+                         "all of its return (alpha not above 0), or a day trade traded too rarely",
            "money": "it didn't earn at least 4% a year more than cash in the validation years "
                     "(a day trade: it didn't grow 4% a year)",
            "walk_forward": "its validation Sharpe fell to under half its training Sharpe, so it looks fitted to the "
@@ -55,8 +55,8 @@ REASONS = {"no_result": "it never took a position",
            "params": "it has more than 6 settings that could be tuned, so it's easy to fit to the past",
            "prop": "kept small enough to stay inside a prop firm's 5% daily and 10% total loss limits, it no longer "
                    "earned 4% a year",
-           "costs": "at double the trading costs its validation Sharpe no longer beat SPY's (a day trade: or fell "
-                    "under 1.0)",
+           "costs": "at double the trading costs its validation Sharpe fell under the floor (0.5 swing, "
+                    "1.0 day)",
            "dsr": "its edge wasn't strong enough to rule out luck after counting every strategy tried",
            "robust": "nudging its settings 20% broke it, so the result looked fragile",
            "monte_carlo": "reshuffling its test years showed the edge over SPY was too often luck "
@@ -71,7 +71,11 @@ FIXABLE = ("validation", "money", "walk_forward", "consistency", "params", "prop
 
 def near_misses(trials, limit, skip=(), kind=None):
     """Strategies worth improving, closest to passing first. `kind` "swing" or "day" keeps only that kind."""
-    from .loop import kind_of, looks, roots
+    from . import engine, intraday
+    from .loop import _bar, kind_of, looks, roots
+
+    def bar(t):
+        return _bar(t.get("validation"), intraday if kind_of(t) == "day" else engine)
 
     children = Counter(t.get("parent_id") for t in trials if t.get("parent_id"))
     root, used = roots(trials), looks(trials)  # an idea that has had its one locked test isn't worked on again
@@ -79,10 +83,10 @@ def near_misses(trials, limit, skip=(), kind=None):
     for t in trials:
         v = t.get("validation") or {}
         if (t.get("id") and t["id"] not in skip and (kind is None or kind_of(t) == kind) and why_failed(t) in FIXABLE
-                and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * v.get("spy_sharpe", 0)
+                and v.get("sharpe", 0) > 0 and v["sharpe"] >= NEAR * bar(t)
                 and children[t["id"]] < MAX_CHILDREN and root[t["id"]] not in used):
             out.append(t)
-    out.sort(key=lambda t: t["validation"]["sharpe"] - t["validation"].get("spy_sharpe", 0), reverse=True)
+    out.sort(key=lambda t: t["validation"]["sharpe"] - bar(t), reverse=True)
     return out[:limit]
 
 
@@ -222,7 +226,7 @@ def for_claude(t, why=None):
     """A near-miss (or, with `why`, a winner) as Claude sees it in an "improve these" request (never the holdout)."""
     tr, v = t.get("train") or {}, t.get("validation") or {}
     return {"name": t["name"], "hypothesis": t.get("hypothesis"), "recipe": t["recipe"],
-            "train": {k: round(tr[k], 3) for k in ("growth", "vol", "sharpe", "worst_drop", "spy_sharpe") if k in tr},
+            "train": {k: round(tr[k], 3) for k in ("growth", "vol", "sharpe", "alpha", "worst_drop", "spy_sharpe") if k in tr},
             "validation_sharpe": round(v.get("sharpe", 0), 2), "validation_spy_sharpe": round(v.get("spy_sharpe", 0), 2),
             "deflated_sharpe": round(t.get("dsr") or 0, 2),
             **({"passed_every_test": True, "why_look_again": why} if why else {"why_it_failed": REASONS[why_failed(t)]})}

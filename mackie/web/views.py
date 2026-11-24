@@ -441,8 +441,8 @@ def _checks(t):
     if c.get("costs"):
         x = c["costs"]
         add("costs", x, "no validation result at double costs" if x["sharpe"] is None else
-            f"at {x['multiple']:g}x costs, validation Sharpe {x['sharpe']:.2f} vs SPY {x['spy_sharpe']:.2f}"
-            + (f" (needs over {x['need']:.2f})" if x.get("need") is not None and x["need"] > x["spy_sharpe"] else ""))
+            f"at {x['multiple']:g}x costs, validation Sharpe {x['sharpe']:.2f}"
+            + (f" (needs {x['need']:.2f})" if x.get("need") is not None else ""))
     if c.get("locked"):
         x = c["locked"]
         add("holdout", x, f"not run again: an idea gets the locked test once, and {x.get('name') or 'an earlier version'} "

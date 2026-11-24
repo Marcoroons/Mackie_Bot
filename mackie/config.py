@@ -92,7 +92,11 @@ class Settings:
 
     # Research factory (mackie/research/factory.py): strategies Claude designs per day, tested by the code
     research_model: str = field(default_factory=lambda: _env("RESEARCH_MODEL", "claude-sonnet-5-5"))
-    research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 300)))
+    research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 100)))
+    # Re-working strategies that nearly passed (the code tuner and Claude's "improve these" requests). Off since
+    # 2026-11-24: a quarter of all trials were versions of earlier ones, and research kept circling one idea.
+    # Winners on paper are still looked at again. IMPROVE_NEAR_MISSES=true turns it back on.
+    improve_near_misses: bool = field(default_factory=lambda: str(_env("IMPROVE_NEAR_MISSES", "false")).lower() == "true")
 
     # Paper desk (mackie/paper.py): how long a strategy runs on paper before marco decides on it
     graduate_months_day: int = field(default_factory=lambda: int(_env("GRADUATE_MONTHS_DAY", 3)))

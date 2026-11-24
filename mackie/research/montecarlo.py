@@ -6,8 +6,8 @@ years, so the locked holdout stays untouched.
 
 1. Edge under resampling (research gate 5, every strategy). The validation years are cut into blocks of
    BLOCK trading days (about a month, so streaks and calm spells stay intact) and stitched back together at random,
-   RUNS times. The same blocks are used for the strategy and for SPY, so each run is a fair head-to-head. The
-   strategy must beat SPY's Sharpe in at least MIN_EDGE_CHANCE of runs.
+   RUNS times. The strategy must earn more than cash (swing) or make money (day) in at least MIN_EDGE_CHANCE of
+   runs. Until 2026-11-24 it had to beat SPY's Sharpe in 80% of runs (see the bar in mackie/research/loop.py).
 2. Lucky trades (research gate 5, day strategies). Take away the best LUCKY_SHARE of validation trades: what is
    left must still make money. A strategy that lives on a handful of big wins is fragile.
 3. Shuffled trade order (day strategies, shown on the page). The same trades in a random order: the worst drop
@@ -23,7 +23,7 @@ import pandas as pd
 
 BLOCK = 20
 RUNS = 1000
-MIN_EDGE_CHANCE = 0.8
+MIN_EDGE_CHANCE = 0.9
 LUCKY_SHARE = 0.05
 SEED = 7
 
@@ -48,14 +48,13 @@ def _drops(r):
     return (equity / np.maximum.accumulate(equity, axis=-1) - 1).min(axis=-1)
 
 
-def edge_chance(r, bench, runs=RUNS):
-    """Share of resampled paths where the strategy's Sharpe beats SPY's on the same days (0 to 1)."""
-    both = pd.concat([pd.Series(r), pd.Series(bench)], axis=1).dropna()
-    if len(both) < 3 * BLOCK:
+def edge_chance(r, runs=RUNS):
+    """Share of resampled paths where the strategy's average daily return is above 0 (0 to 1). Swing returns are
+    passed in above cash, so for them this is the chance of beating cash."""
+    s = pd.Series(r).dropna().to_numpy()
+    if len(s) < 3 * BLOCK:
         return None
-    s, b = both.iloc[:, 0].to_numpy(), both.iloc[:, 1].to_numpy()
-    idx = _paths(len(s), len(s), runs)
-    return float((_sharpe(s[idx]) > _sharpe(b[idx])).mean())
+    return float((s[_paths(len(s), len(s), runs)].mean(axis=1) > 0).mean())
 
 
 def without_lucky(trade_returns, share=LUCKY_SHARE):
@@ -101,16 +100,14 @@ def check(t, data, lab):
     day = lab is intraday
     if day:
         net, trades = intraday.returns(t["recipe"], data)
-        bench = intraday.bench(data)
     else:
         net, _ = engine.returns(t["recipe"], data)
         trades = None
         cash = data[engine.CASH].pct_change(fill_method=None).reindex(net.index).fillna(0.0)
-        net = net - cash  # both measured above cash, like the Sharpe in engine.stats
-        bench = data["SPY"].pct_change(fill_method=None).fillna(0.0).reindex(net.index).fillna(0.0) - cash
+        net = net - cash  # measured above cash, like the Sharpe in engine.stats
     lo, hi = (pd.Timestamp(x) for x in lab.VALIDATION)
     v = net[(net.index >= lo) & (net.index <= hi)]
-    out = {"edge_chance": edge_chance(v, bench.reindex(v.index).fillna(0.0)), "need": MIN_EDGE_CHANCE}
+    out = {"edge_chance": edge_chance(v), "need": MIN_EDGE_CHANCE, "against": "cash"}
     if day and trades is not None and len(trades):
         vt = trades[(trades["date"] >= lo) & (trades["date"] <= hi)]["return"]
         out.update(without_lucky=without_lucky(vt), shuffled_drop=shuffled_drop(vt))

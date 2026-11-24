@@ -109,9 +109,10 @@ def test_params_allows_at_most_six_settings(close, monkeypatch):
     assert len(seen) > 5 and max(seen) <= loop.MAX_PARAMS
 
 
-def test_double_costs_must_still_beat_spy(close):
-    # Switching each day to the better of two equally good markets trades about 50x the account a year: ahead of a
-    # strong SPY at the usual cost, behind it at double
+def test_double_costs_must_still_clear_the_floor(close, monkeypatch):
+    # Switching each day to the better of two equally good markets trades about 50x the account a year: over the
+    # floor (set to 1.0 here) at the usual cost, under it at double
+    monkeypatch.setattr(engine, "MIN_SHARPE", 1.0)
     fast = swing_market({"GLD": {ALL: (0.0005, 0.006)}, "SLV": {ALL: (0.0005, 0.006)}}, spy=0.0009)
     r = hold("GLD", universe=["GLD", "SLV"], rebalance="D",
              signals=[{"type": "momentum", "params": {"lookback": 21, "skip": 0, "top_n": 1}, "weight": 1.0}])
@@ -119,7 +120,7 @@ def test_double_costs_must_still_beat_spy(close):
     assert engine.evaluate(r, fast)["turnover"] > 40
     assert t["failed_at"] == "costs" and "monte_carlo" not in t
     c = t["checks"]["costs"]
-    assert c["sharpe"] <= c["spy_sharpe"] < t["validation"]["sharpe"]
+    assert c["sharpe"] < c["need"] == 1.0 < t["validation"]["sharpe"]
     # The same switching with a bigger edge survives double costs
     assert scored(swing_market({"GLD": {ALL: (0.0006, 0.006)}, "SLV": {ALL: (0.0006, 0.006)}}, spy=0.0009), r)["status"] == "promoted"
 
@@ -186,9 +187,11 @@ def test_day_strategy_with_too_many_settings_fails_params(days):
 
 def test_day_costs_are_doubled_through_the_day_engine(days, monkeypatch):
     # At 2x the usual 0.03% the fade is fine; at 16x (0.48% a side) a round trip costs about the ~1% gap it fades
+    # (the made-up market is far kinder than a real one, so the floor is raised to sit between the two results)
     monkeypatch.setattr(loop, "COST_STRESS", 16.0)
+    monkeypatch.setattr(intraday, "MIN_SHARPE", 10.0)
     t = day_trial(days, FADE)
-    assert t["failed_at"] == "costs" and t["checks"]["costs"]["sharpe"] <= t["checks"]["costs"]["spy_sharpe"]
+    assert t["failed_at"] == "costs" and t["checks"]["costs"]["sharpe"] < t["checks"]["costs"]["need"] == intraday.MIN_SHARPE
     assert "monte_carlo" not in t
 
 
