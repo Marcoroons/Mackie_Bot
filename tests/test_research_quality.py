@@ -95,13 +95,33 @@ def test_a_failed_idea_stays_failed_for_later_versions(days):
     assert t["checks"]["locked"]["name"] == "First try" and t["checks"]["locked"]["passed"] is False
 
 
-def test_a_day_trade_needs_a_sharpe_of_one_whatever_spy_did():
-    weak = {"sharpe": 0.8, "spy_sharpe": 0.1, "enough_trades": True}
-    assert loop._beats_spy(weak) and not loop._beats_spy(weak, intraday)  # fine for swing, under the day floor
-    assert loop._beats_spy({**weak, "sharpe": 1.2}, intraday)
-    assert not loop._beats_spy({"sharpe": 1.2, "spy_sharpe": 1.5}, intraday)  # SPY's Sharpe still counts when higher
-    locked = {"sharpe": 0.9, "spy_sharpe": 0.2, "growth_at_spy_risk": 0.1, "spy_growth": 0.05}
+def test_the_bar_is_steady_profit_of_its_own_not_beating_spy():
+    ok = {"sharpe": 0.8, "spy_sharpe": 1.5, "alpha": 0.03, "enough_trades": True}
+    assert loop._clears_bar(ok) and not loop._clears_bar(ok, intraday)  # fine for swing whatever SPY did; under the day floor
+    assert loop._clears_bar({**ok, "sharpe": 1.2}, intraday)
+    assert not loop._clears_bar({**ok, "sharpe": 0.4})                  # under the swing floor
+    assert not loop._clears_bar({**ok, "sharpe": 1.4, "alpha": 0.0})    # all of it is SPY's move: leverage, not skill
+    assert not loop._clears_bar({**ok, "enough_trades": False})
+    locked = {**ok, "growth": 0.08, "cash_growth": 0.02}
     assert loop._beat_locked(locked) and not loop._beat_locked(locked, intraday)
+    assert not loop._beat_locked({**locked, "growth": 0.05})            # under 4% a year above cash in the locked years
+    old = {"sharpe": 0.9, "spy_sharpe": 1.2, "growth_at_spy_risk": 0.1, "spy_growth": 0.15}
+    assert not loop._beat_locked_old(old)  # an idea that failed the old locked test stays failed (loop.looks)
+
+
+def test_alpha_is_what_spy_does_not_explain():
+    import numpy as np
+    import pandas as pd
+
+    from mackie.research import engine
+
+    rng = np.random.default_rng(3)
+    idx = pd.bdate_range("2015-01-01", periods=1500)
+    spy = pd.Series(rng.normal(0.0005, 0.01, 1500), index=idx)
+    own = pd.Series(rng.normal(0.0003, 0.003, 1500), index=idx)
+    levered, mixed = engine.stats(2 * spy, spy), engine.stats(0.5 * spy + own, spy)
+    assert abs(levered["alpha"]) < 1e-9 and round(levered["beta"], 6) == 2  # twice SPY is no skill at all
+    assert round(mixed["beta"], 1) == 0.5 and 0.04 < mixed["alpha"] < 0.12   # about 0.03% a day of its own
 
 
 def test_the_prop_challenge_replay():

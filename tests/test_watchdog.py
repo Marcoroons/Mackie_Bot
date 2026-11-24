@@ -19,8 +19,8 @@ def test_digest_says_what_was_tested_and_where_it_stopped():
            {"name": "Winner", "recipe": {}, "status": "promoted", "failed_at": None}]
     text = watchdog.digest(store, new, {"cost": 1.234, "failed_requests": 1})
     assert "Tested 4 strategies (3 swing, 1 day trades; 1 were improved" in text
-    assert "Beat SPY in the test years: 2" in text and "Fit prop-firm limits: 1" in text
-    assert text.index("Beat SPY") < text.index("prop-firm")  # in the order the rules run
+    assert "Steady profit in the test years: 2" in text and "Fit prop-firm limits: 1" in text
+    assert text.index("Steady profit") < text.index("prop-firm")  # in the order the rules run
     assert "Passed every test: 1: Winner" in text and "$1.23" in text and "1 of Claude's requests" in text
 
 

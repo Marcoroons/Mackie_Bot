@@ -4,7 +4,8 @@ Each night the worker sends one Message Batch (half the price of normal calls): 
 strategies, each request focused on a different family so they don't all propose the same thing. Batches usually
 finish within an hour. When there are near-misses (mackie/research/optimise.py), up to 30% of the requests ask
 Claude to improve them instead of inventing new ideas. The worker then backtests every recipe with the same rules as the nightly loop
-(mackie/research/loop.py): validation beats SPY, deflated Sharpe after counting every trial, robust to 20% nudges,
+(mackie/research/loop.py): validation clears the bar (a floor Sharpe and a return SPY doesn't explain), deflated
+Sharpe after counting every trial, robust to 20% nudges,
 then the locked holdout, once per idea. Promoted strategies go straight onto the paper desk (mackie/paper.py), run exactly as
 coded, and marco hears about it on Telegram.
 
@@ -102,7 +103,8 @@ def submit(store, settings, client=None):
                f"{optimise.UPGRADE - 1:.0%} to run on paper beside it. `why_look_again` says what prompted the look.\n\n")
     # Winners due a look first (one request per kind), then near-misses: up to `per` strategies per improve request
     wins = optimise.opportunities(store, trials, per, kind="swing") if n_swing > 2 else []
-    misses = optimise.near_misses(trials, max(int(n_swing * IMPROVE_SHARE) - bool(wins), 0) * per, kind="swing") if n_swing > 1 else []
+    again = settings.improve_near_misses  # off: every request that isn't a winner's or marco's is a new idea
+    misses = optimise.near_misses(trials, max(int(n_swing * IMPROVE_SHARE) - bool(wins), 0) * per, kind="swing") if again and n_swing > 1 else []
     groups = [misses[i:i + per] for i in range(0, len(misses), per)]
     suggested = marco_ideas.waiting(store)
     requests = [request("idea-0", marco_ideas.prompt(suggested, per, "swing"))] if suggested else []
@@ -116,7 +118,7 @@ def submit(store, settings, client=None):
                  for i in range(n_swing - len(requests))]
     day_wins = optimise.opportunities(store, day_trials, per, kind="day") if n_day > 2 else []
     day_misses = optimise.near_misses(day_trials, max(int(n_day * IMPROVE_SHARE) - bool(day_wins), 0) * per,
-                                      kind="day") if n_day > 1 else []
+                                      kind="day") if again and n_day > 1 else []
     day_groups = [day_misses[i:i + per] for i in range(0, len(day_misses), per)]
     day_requests = [request("day-idea-0", marco_ideas.prompt(suggested, per, "day"), "day")] if suggested and n_day else []
     day_requests += [request("day-improve-w-0", upgrade + json.dumps([intraday.for_claude(t, why) for t, why in day_wins],

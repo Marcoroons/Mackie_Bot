@@ -25,6 +25,7 @@ HOLDOUT = ("2020-01-01", None)
 COST = 0.0005      # per unit of turnover: the backtest's trading cost
 SHORT_FEE = 0.005  # yearly cost of borrowing shares to short (an estimate; hard-to-borrow stocks cost far more)
 MAX_LEVERAGE = 3.0
+MIN_SHARPE = 0.5   # the Sharpe above cash a swing strategy needs in the test years and the locked years (loop._bar)
 
 # name -> (low, high, default); values outside the range are clipped
 PARAMS = {
@@ -172,6 +173,10 @@ def stats(r, bench=None, cash=None):
         bx = b - c
         out["spy_sharpe"] = float(bx.mean() / bx.std() * np.sqrt(252)) if bx.std() > 0 else 0.0
         out["corr_spy"] = float(r.corr(b))
+        # What SPY doesn't explain: beta is how much of SPY's move (above cash) the strategy carries, alpha the
+        # yearly return above cash left once that share of SPY's is taken away. Owning SPY has an alpha of 0.
+        beta = float(x.cov(bx) / bx.var()) if bx.var() > 0 else 0.0
+        out["beta"], out["alpha"] = beta, float((x.mean() - beta * bx.mean()) * 252)
     return out
 
 

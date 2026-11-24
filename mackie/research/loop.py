@@ -3,9 +3,13 @@
     python -m mackie research --per-round 8
 
 Promotion rules (all in code, none up to Claude), cheapest first. The keys are what a trial's `failed_at` says:
-1. validation: validation Sharpe beats SPY's over the same years. A day trade also needs enough trades and a Sharpe
-   of at least intraday.MIN_SHARPE (1.0) whatever SPY did: its validation years (2022-2023) were poor ones for SPY,
-   so "beat SPY" alone is a low bar there.
+1. validation: steady profit of its own. The validation Sharpe (above cash) is at least the kind's floor
+   (engine.MIN_SHARPE 0.5 for swing, intraday.MIN_SHARPE 1.0 for a day trade, which also needs enough trades), and
+   its alpha is above 0: the yearly return above cash that is left after taking away its share of SPY's move
+   (engine.stats "alpha"). Until 2026-11-24 the rule was "a higher Sharpe than SPY": 0 of 1,221 strategies passed
+   it and the locked test, and the textbook strategies failed it too (SPY's Sharpe was 1.03 in 2013-2019). marco
+   plans to trade prop-firm money, which pays for steady profit inside a loss limit, not for beating SPY in a bull
+   run, so he chose this bar instead. Owning SPY with leverage still fails: its alpha is 0.
 2. money: validation growth beats cash's by at least MIN_EDGE_OVER_CASH (4%) a year, at the risk the strategy
    actually runs (a day trade, which holds no cash overnight, must grow at least 4% a year).
 3. walk_forward: validation Sharpe at least WALK_FORWARD_KEEP (half) of the training Sharpe, when that is above 0.
@@ -26,13 +30,15 @@ Promotion rules (all in code, none up to Claude), cheapest first. The keys are w
    not ETFs).
 7. dsr: deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
 8. robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
-9. costs: at COST_STRESS (2x) the trading costs, the validation Sharpe still beats SPY's.
-10. monte_carlo (mackie/research/montecarlo.py): resampling the validation years, it beats SPY's Sharpe in at least
-   80% of runs; a day trade must also still make money without its best 5% of trades.
+9. costs: at COST_STRESS (2x) the trading costs, the validation Sharpe is still at least the floor.
+10. monte_carlo (mackie/research/montecarlo.py): resampling the validation years, it earns more than cash in at
+   least 90% of runs; a day trade must also still make money without its best 5% of trades.
 11. downturn (mackie/research/downturns.py): in every past sell-off inside its tested years, it lost no more than
     SPY over the same dates.
-12. holdout: then, once only, promoted if its Sharpe beats SPY's (day trades: and the same floor) and it grows more
-    than SPY at SPY's risk. Once per IDEA, not per version: a strategy and every improved version of it (parent_id)
+12. holdout: then, once only, promoted if in the locked years its Sharpe is at least the floor, its alpha is above
+    0 and it passes the money rule (rule 2) again. An idea that took this test under the old rule (beat SPY's
+    Sharpe and SPY's growth at SPY's risk) keeps the result it got then: the locked years are spent for it, and a
+    second look under an easier rule would be choosing the rule by the answer. Once per IDEA, not per version: a strategy and every improved version of it (parent_id)
     are one idea, and the locked years are only unseen the first time. The first version to pass rules 1-11 takes the
     test, the one with the best validation Sharpe if several pass on the same night. If it fails, later versions stop
     here without a second look (failed_at "holdout") and the idea is no longer sent for improvement. If it passes,
@@ -88,18 +94,27 @@ def _dsr(validation, n_trials, spread):
                                   n_trials, spread)
 
 
-def _bar(v, lab=engine):
-    """The Sharpe a slice has to beat: SPY's over the same days, and never less than the lab's own floor (day trades)."""
-    return max(v["spy_sharpe"], getattr(lab, "MIN_SHARPE", None) or float("-inf"))
+def _bar(v=None, lab=engine):
+    """The Sharpe above cash a slice needs: the kind's own floor (engine.MIN_SHARPE, intraday.MIN_SHARPE)."""
+    return lab.MIN_SHARPE
 
 
-def _beats_spy(v, lab=engine):
-    return bool(v) and v["sharpe"] > _bar(v, lab) and v.get("enough_trades", True)
+def _clears_bar(v, lab=engine):
+    """Rule 1: a Sharpe at least the floor, a return SPY doesn't explain (alpha above 0) and enough trades. Scores
+    saved before alpha was measured are judged on the floor alone."""
+    return bool(v) and v["sharpe"] >= _bar(v, lab) and v.get("alpha", 1.0) > 0 and v.get("enough_trades", True)
 
 
 def _beat_locked(h, lab=engine):
-    """The locked test: a better Sharpe than SPY (and the lab's floor) and more growth than SPY at SPY's risk."""
-    return bool(h and h["sharpe"] > _bar(h, lab) and h["growth_at_spy_risk"] > h["spy_growth"]
+    """The locked test: rule 1 and the money rule again, on the locked years."""
+    return bool(h and _clears_bar(h, lab) and money(h)["passed"])
+
+
+def _beat_locked_old(h, lab=engine):
+    """The locked test as it was until 2026-11-24, for ideas that took it then (looks): a better Sharpe than SPY
+    (and the floor a day trade had) and more growth than SPY at SPY's risk."""
+    floor = lab.MIN_SHARPE if lab is intraday else float("-inf")
+    return bool(h["sharpe"] > max(h["spy_sharpe"], floor) and h["growth_at_spy_risk"] > h["spy_growth"]
                 and h.get("enough_trades", True))
 
 
@@ -114,7 +129,7 @@ def why_failed(t):
         return "no_result"
     if t.get("status") == "failed_holdout":
         return "holdout"
-    if not _beats_spy(v):
+    if not _clears_bar(v):
         return "validation"
     return "dsr" if (t.get("dsr") or 0) < MIN_DSR else "robust"
 
@@ -155,14 +170,13 @@ def params(recipe, lab=engine):
 
 
 def costs(recipe, data, lab=engine):
-    """The validation years again at COST_STRESS times the costs: must still beat SPY's Sharpe (and a day trade's
-    floor)."""
+    """The validation years again at COST_STRESS times the costs: the Sharpe must still be at least the floor."""
     if lab is intraday:
         v = intraday.evaluate(recipe, data, cost_pct=COST_STRESS * intraday.COST_PCT)["validation"]
     else:
         v = engine.evaluate(recipe, data, cost=COST_STRESS * engine.COST)["validation"]
     return {"multiple": COST_STRESS, "sharpe": v and v["sharpe"], "spy_sharpe": v and v["spy_sharpe"],
-            "need": v and _bar(v, lab), "passed": bool(v) and v["sharpe"] > _bar(v, lab)}
+            "need": v and _bar(v, lab), "passed": bool(v) and v["sharpe"] >= _bar(v, lab)}
 
 
 def _drop(x):
@@ -249,7 +263,7 @@ def gates(t, data, lab=engine, years=None):
     v = t.get("validation")
     if not v:
         return "no_result"
-    if not _beats_spy(v, lab):
+    if not _clears_bar(v, lab):
         return "validation"
     c = t["checks"] = {"money": money(v), "walk_forward": walk_forward(t.get("train"), v),
                        "consistency": consistency(years), "params": params(t["recipe"], lab)}
@@ -325,7 +339,10 @@ def looks(trials, lab=engine):
                 passed = t["status"] != "failed_holdout"
             else:  # it took the test, then a later re-test moved it back to "tested": go by the numbers it got
                 h = t["holdout"]
-                passed = _beat_locked(h, lab) if {"sharpe", "spy_sharpe", "growth_at_spy_risk", "spy_growth"} <= set(h) else False
+                if "alpha" in h:  # scored since the bar changed
+                    passed = _beat_locked(h, lab)
+                else:
+                    passed = _beat_locked_old(h, lab) if {"sharpe", "spy_sharpe", "growth_at_spy_risk", "spy_growth"} <= set(h) else False
             out[r] = {"id": t["id"], "name": t.get("name"), "passed": passed, "best": None}
     for t in trials:
         look = out.get(root.get(t.get("id")))
