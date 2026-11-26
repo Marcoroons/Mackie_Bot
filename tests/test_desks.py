@@ -235,7 +235,7 @@ def test_failed_strategies_are_kept_and_near_misses_get_optimised(monkeypatch):
     assert store.rows("research_trials")[0]["failed_at"] == new[0]["failed_at"]  # kept, with the reason
 
     store = MemoryStore(verbose=False)
-    close_one = near_miss(store, "Close one", 0.75)       # 94% of SPY: a near-miss
+    close_one = near_miss(store, "Close one", 0.75)       # over the floor, failed the luck check: a near-miss
     near_miss(store, "Far off", 0.3)                       # too far off
     near_miss(store, "Beat SPY, lucky", 0.9, dsr=0.4)      # beat SPY but failed the luck check: a near-miss
     near_miss(store, "Failed holdout", 0.9, status="failed_holdout", dsr=0.99)  # never re-tuned
@@ -258,7 +258,7 @@ def test_failed_strategies_are_kept_and_near_misses_get_optimised(monkeypatch):
     improved = {**recipe("Close one v2", 189), "parent": "Close one", "regime_filter": True, "regime_days": 200}
     batches = FakeBatches([])
     client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
-    factory.submit(store, settings(research_per_day=100), client)
+    factory.submit(store, settings(research_per_day=100, improve_near_misses=True), client)
     reqs = batches.created[0]
     assert len(reqs) == 10 and reqs[0]["custom_id"] == "improve-0" and reqs[1]["custom_id"].startswith("focus-")
     assert '"Close one"' in reqs[0]["params"]["messages"][0]["content"]
@@ -394,10 +394,23 @@ def test_daily_report_says_what_is_being_tested(monkeypatch):
         {"id": 10, "name": "Gone D", "kind": "swing", "status": "retired"}]})
     text, _ = report.build(store, settings())
     assert "- buy SPY [Opening Range Breakout - test phase (carrots)] (ORB long)" in text
-    assert "never backtested" in text and "- Opening Range Breakout - test phase (carrots): 1 trade in the last day" in text
-    assert "- Gap fade: 0 trades" in text and "Old idea" not in text
+    assert "backtested by research" in text
+    assert "- Opening Range Breakout - test phase (carrots) (untested, backtest queued): 1 trade in the last day" in text
+    assert "- Gap fade (untested, backtest queued): 0 trades" in text and "Old idea" not in text
     assert "- Claude's own calls (no playbook strategy): 1 trade" in text
     assert "Paper desk (passed every research rule, run exactly as coded): 2" in text
     assert "- Trend A (swing, 1 month on paper): +2.1% vs SPY +1.0%, 4 trades" in text
     assert "- Fade B (day, 3 months on paper): no paper days yet, waiting for your decision" in text
     assert "Shadow desk (failed one research rule, run to check that rule): 1" in text and "Gone D" not in text
+
+
+def test_near_misses_are_not_reworked_unless_switched_on():
+    from mackie.research import optimise
+
+    store = MemoryStore(verbose=False)
+    near_miss(store, "Close one", 0.75)
+    assert optimise.tune(store, closes(), limit=0) == []  # what the worker asks for while it is off
+    batches = FakeBatches([])
+    factory.submit(store, settings(research_per_day=100), SimpleNamespace(messages=SimpleNamespace(batches=batches)))
+    ids = [r["custom_id"] for r in batches.created[0]]
+    assert len(ids) == 10 and not any("improve" in i for i in ids)

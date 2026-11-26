@@ -175,7 +175,8 @@ def nightly(settings, store, broker=None):
             from .research.factory import paper_winners
             from .research.optimise import tune
 
-            paper_winners(store, settings.with_overrides(store), tune(store, close))
+            live = settings.with_overrides(store)
+            paper_winners(store, live, tune(store, close, **({} if live.improve_near_misses else {"limit": 0})))
         except Exception:
             print(f"research tuning failed\n{traceback.format_exc(limit=3)}")
         try:  # well-known strategies through the same rules, to see if the bar is too high or too low
@@ -319,10 +320,27 @@ def agreed_limits(store):
             changes.append(f"{label}: {float(saved[key]):.0%} to {cap:.0%} (limits agreed with marco)")
             saved[key] = cap
     saved["limits_agreed"] = now().date().isoformat()
-    if not saved.get("research_300") and saved.get("research_per_day") is not None and int(saved["research_per_day"]) < 300:
-        changes.append(f"Strategies tested per day: {int(saved['research_per_day'])} to 300 (asked by marco)")
-        saved["research_per_day"] = 300
-    saved["research_300"] = True
+    saved["research_300"] = True  # an earlier one-off raised this to 300; research_100 below replaced it
+    if changes:
+        saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
+    store.set_state("settings", saved)
+    return changes
+
+
+def research_100(store):
+    """Once: 100 strategies a night, not 300 (marco, 2026-11-24). Every extra trial raises the "was this luck" bar
+    for all the others, and nothing was passing. Lowers a value saved earlier on the Settings page; it can be
+    changed there again afterwards."""
+    saved = store.get_state("settings") or {}
+    if saved.get("research_100"):
+        return []
+    changes = []
+    old = saved.get("research_per_day")
+    if old is None or int(old) > 100:  # also when nothing was saved: a RESEARCH_PER_DAY=300 left on Railway loses
+        if old is not None:
+            changes.append(f"Strategies tested per day: {int(old)} to 100 (asked by marco)")
+        saved["research_per_day"] = 100
+    saved["research_100"] = True
     if changes:
         saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
     store.set_state("settings", saved)
@@ -355,6 +373,7 @@ def run(settings, broker, store):
     migrate(store)  # sql/schema.sql, when SUPABASE_DB_URL is set (mackie/migrate.py)
     agreed_limits(store)
     swing_months(store)
+    research_100(store)
     print(f"worker started: checking every {every}s"
           + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new trades)"))
     while True:

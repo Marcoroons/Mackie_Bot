@@ -14,11 +14,11 @@ def days(n, mean, vol, seed):
 def test_a_real_edge_survives_resampling_and_luck_does_not():
     spy = days(1500, 0.0004, 0.01, 1)
     strong = spy * 0.5 + days(1500, 0.0006, 0.004, 2).values      # half SPY's risk plus a steady extra
-    coin = spy + days(1500, 0.00003, 0.004, 4).values               # SPY plus noise: no real edge
-    assert mc.edge_chance(strong, spy) > 0.95
-    assert mc.edge_chance(coin, spy) < mc.MIN_EDGE_CHANCE
-    assert mc.edge_chance(strong.head(20), spy) is None             # too short to judge
-    assert mc.edge_chance(strong, spy) == mc.edge_chance(strong, spy)  # fixed seed: same answer every time
+    coin = days(1500, 0.00003, 0.004, 4)                            # noise around nothing: no real edge
+    assert mc.edge_chance(strong) > 0.95
+    assert mc.edge_chance(coin) < mc.MIN_EDGE_CHANCE
+    assert mc.edge_chance(strong.head(20)) is None                  # too short to judge
+    assert mc.edge_chance(strong) == mc.edge_chance(strong)         # fixed seed: same answer every time
 
 
 def test_lucky_trades_and_shuffled_order():

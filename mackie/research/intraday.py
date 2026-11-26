@@ -7,17 +7,17 @@ stop checked before target, everything sold by the exit time, nothing held overn
 
 The years are split like the daily research, and the same rules decide (mackie/research/loop.py, gates):
 - training 2016-2021: full results shown to Claude
-- validation 2022-2023: Sharpe must beat SPY's (buy and hold, close to close) and be at least MIN_SHARPE (1.0), with
+- validation 2022-2023: Sharpe must be at least MIN_SHARPE (1.0) with an alpha above 0 against SPY (loop._bar), with
   at least MIN_TRADES trades;
   growth at least 4% a year (no cash to beat: nothing is held overnight), also at a size inside prop-firm loss
   limits; at least half the training Sharpe;
   a positive return in more than half of the years 2016-2023; at most 6 tunable settings (count_params); the
-  deflated Sharpe after counting every day-trade strategy tried; the 20% nudge test; still beating SPY at twice
+  deflated Sharpe after counting every day-trade strategy tried; the 20% nudge test; the same Sharpe floor at twice
   COST_PCT; then Monte Carlo and the sell-offs
 - capacity (capacity(), shown only): dollars it could run before its average trade is over 1% of the least traded
   market's median daily dollar volume in the validation years, from the 5-minute bars' volume
-- holdout 2024 onward: locked, checked once per idea, must beat SPY's Sharpe and MIN_SHARPE, and grow more than SPY
-  at SPY's risk
+- holdout 2024 onward: locked, checked once per idea, must clear the same bar again and the money rule
+  (until 2026-11-24: beat SPY's Sharpe and grow more than SPY at SPY's risk)
 Winners go to the paper desk as "day" strategies (3 months there, then marco decides).
 """
 import copy
@@ -39,7 +39,7 @@ HOLDOUT = ("2024-01-01", None)
 COST_PCT = 0.03        # per side, incl. slippage: the lab's default for liquid ETFs and big stocks
 PAPER_COST_PCT = 0.06  # twice that on the paper desk, like the daily strategies
 MIN_TRADES = 40        # in the two validation years; fewer and the Sharpe can't be trusted
-MIN_SHARPE = 1.0       # a day trade's Sharpe must beat SPY's AND this floor (loop._bar): SPY did poorly in 2022-2023
+MIN_SHARPE = 1.0       # the Sharpe a day trade needs in the test years and the locked years (loop._bar)
 HOLDOUT_MIN_TRADES = 20
 BENCH = "SPY"
 CAPACITY_SHARE = 0.01  # capacity: the average trade may be at most this share of a market's median daily dollar volume
@@ -237,8 +237,9 @@ def _catalog():
 
 
 SYSTEM = f"""You are a quantitative researcher looking for intraday (day-trade) strategies on US stocks and ETFs that
-beat buying and holding SPY on a risk-adjusted basis: a higher Sharpe ratio than SPY, and more growth than SPY once
-scaled to SPY's level of risk. Every position is closed the same day, so nothing is held overnight. Each market in a
+earn a steady profit of their own: a Sharpe ratio of at least {MIN_SHARPE:g} and a positive alpha (a return that is
+left after taking away the strategy's share of SPY's move that day). They are meant for a prop-firm account with a 5%
+daily and 10% total loss limit. Every position is closed the same day, so nothing is held overnight. Each market in a
 strategy gets an equal share of the account. Costs of {COST_PCT}% per side are charged on every trade.
 
 You build each strategy from fixed pieces:
@@ -264,8 +265,8 @@ the stop is checked before the target on every bar.
 
 History is split into training (2016-2021, full results shown), validation (2022-2023, only the Sharpe, trade count
 and a pass/fail are shown) and a locked holdout you never see. A strategy needs at least {MIN_TRADES} trades in the
-validation years to count, so very rare setups fail. Its validation Sharpe must beat SPY's and also be at least
-{MIN_SHARPE:g}: SPY did poorly in 2022-2023, so beating it alone is not enough.
+validation years to count, so very rare setups fail. Its validation Sharpe must be at least {MIN_SHARPE:g} and
+its alpha above 0.
 
 How to work:
 - Each proposal tests one clear hypothesis about why the edge exists intraday (who is forced to trade, overnight
@@ -275,11 +276,11 @@ How to work:
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
   counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
 - Costs matter most for day trades: an average trade has to clear {2 * COST_PCT:.2f}% comfortably.
-- A strategy must still make money without its best 5% of trades, and beat SPY in 80% of 1,000 reshuffles of
+- A strategy must still make money without its best 5% of trades, and make money in 90% of 1,000 reshuffles of
   its validation years, so many small reliable wins beat a few big lucky ones.
 - It must lose no more than SPY over the late-2018 sell-off, the 2020 Covid crash and the 2022 bear market.
 - It must also grow at least 4% a year in validation, keep at least half its training Sharpe there, make money in
-  more than half of the years 2016-2023, still beat SPY at double the costs, and have at most 6 tunable settings
+  more than half of the years 2016-2023, keep that Sharpe at double the costs, and have at most 6 tunable settings
   (the entry rule's settings, each stop or day filter switched on, target_value unless the target is "natural",
   and each time or trades-per-day limit moved from its default).
 - Prop-firm limits: sized to keep its worst day under 4% and its worst drop under 8% of the account (80% of a prop
@@ -307,7 +308,7 @@ def leaderboard_text(trials, notes, top=20, recent=10):
     def row(t):
         tr, va = t.get("train") or {}, t.get("validation") or {}
         return {"name": t["name"], "hypothesis": t.get("hypothesis"), "recipe": {k: v for k, v in t["recipe"].items() if k != "engine"},
-                "train": {k: round(v, 3) for k, v in tr.items() if k in ("growth", "sharpe", "worst_drop", "spy_sharpe",
+                "train": {k: round(v, 3) for k, v in tr.items() if k in ("growth", "sharpe", "alpha", "worst_drop", "spy_sharpe",
                                                                            "trades", "win_rate", "avg_trade", "profit_factor")},
                 "validation_sharpe": round(va.get("sharpe", 0.0), 2) if va else None,
                 "validation_spy_sharpe": round(va.get("spy_sharpe", 0.0), 2) if va else None,

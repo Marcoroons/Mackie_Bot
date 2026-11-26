@@ -7,8 +7,11 @@ from pydantic import BaseModel, Field
 
 from . import engine
 
-SYSTEM = f"""You are a quantitative researcher looking for daily ETF strategies that beat buying and holding SPY on a
-risk-adjusted basis: a higher Sharpe ratio than SPY, and more growth than SPY once scaled to SPY's level of risk.
+SYSTEM = f"""You are a quantitative researcher looking for daily ETF strategies that earn a steady profit of their own:
+a Sharpe ratio (measured above cash) of at least {engine.MIN_SHARPE:g} and a positive alpha, meaning a return above
+cash that is left after taking away the strategy's share of SPY's move. They are meant for a prop-firm account with a
+5% daily and 10% total loss limit, so a smooth return that doesn't depend on the stock market going up is worth more
+than a high return. Owning SPY, with or without leverage, has an alpha of 0 and fails.
 Leverage (up to {engine.MAX_LEVERAGE:.0f}x) and shorting are allowed. Trading costs, margin interest and borrow fees
 are charged.
 
@@ -34,14 +37,14 @@ How to work:
   proposals exploring different families.
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
   counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
-- The validation years are also reshuffled in month-long blocks 1,000 times; a strategy must beat SPY in 80% of
-  those runs, so an edge that comes from one lucky stretch fails.
+- The validation years are also reshuffled in month-long blocks 1,000 times; a strategy must earn more than cash in
+  90% of those runs, so an edge that comes from one lucky stretch fails.
 - It must also lose no more than SPY in each past sell-off it traded through (2000-02, 2008, 2011, 2015-16 and
   late 2018), so a strategy that is mostly leverage on the market fails. Trend filters, bonds or cash help here.
 - Code also checks, before the luck test: validation growth at least 4% a year above cash at the strategy's own
   risk (a near-cash strategy fails); validation Sharpe at least half the training Sharpe; beating cash in more than
   half of the years 1995-2019; and at most 6 tunable settings (each signal's params, one weight per extra signal,
-  regime_days, target_vol, leverage above 1x). After the nudge test it must still beat SPY at double trading costs,
+  regime_days, target_vol, leverage above 1x). After the nudge test its Sharpe must still be at least the floor at double trading costs,
   so fast-trading strategies need a big edge. Simple strategies with few settings pass most often.
 - Prop-firm limits: a prop account is closed after a 5% day or a 10% drop from the high. Code finds the size that
   keeps the worst day and worst drop of 1995-2019 inside 80% of those, and at that size the strategy must still
@@ -62,7 +65,7 @@ class Signal(BaseModel):
 
 class Recipe(BaseModel):
     name: str = Field(description="short, readable, unique")
-    hypothesis: str = Field(description="one sentence: why this should beat SPY")
+    hypothesis: str = Field(description="one sentence: why this edge should exist and keep paying")
     universe: list[str]
     signals: list[Signal]
     regime_filter: bool
@@ -99,7 +102,7 @@ def leaderboard_text(trials, n_trials, notes, top=20, recent=10):
         tr, va = t.get("train") or {}, t.get("validation") or {}
         return {"name": t["name"], "hypothesis": t.get("hypothesis"), "recipe": t["recipe"],
                 "train": {k: round(v, 3) for k, v in tr.items() if k in ("growth", "vol", "sharpe", "worst_drop",
-                                                                           "growth_at_spy_risk", "spy_sharpe", "corr_spy")},
+                                                                           "growth_at_spy_risk", "spy_sharpe", "corr_spy", "alpha")},
                 "validation_sharpe": round(va.get("sharpe", 0.0), 2) if va else None,
                 "validation_spy_sharpe": round(va.get("spy_sharpe", 0.0), 2) if va else None,
                 "deflated_sharpe": round(t.get("dsr") or 0.0, 2),

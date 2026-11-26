@@ -6,7 +6,7 @@ from mackie import paper
 from mackie.research import backfill, engine
 from mackie.store import MemoryStore
 
-HOLDOUT = {"sharpe": 1.2, "spy_sharpe": 0.5, "growth_at_spy_risk": 0.2, "spy_growth": 0.1}
+HOLDOUT = {"sharpe": 1.2, "alpha": 0.05, "growth": 0.09, "cash_growth": 0.02, "spy_sharpe": 0.5}
 
 
 def test_old_winners_are_retested_and_survivors_go_on_paper(monkeypatch):
