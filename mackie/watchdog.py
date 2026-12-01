@@ -127,7 +127,10 @@ def problems(store, at=None, main=None):
         if since and at - since > OLD_CODE_AFTER:
             out["old_code"] = (f"Railway is running old code ({commit[:7]}), not the latest on main ({main['sha'][:7]}, "
                                f"merged {_ago(since, at)} ago). The last deploy failed or is paused: check Railway.")
-    missing = (store.get_state("schema") or {}).get("missing")
+    try:  # forget columns Supabase has had added since (the record is only ever written when a save drops one)
+        missing = store.recheck_missing() if hasattr(store, "recheck_missing") else (store.get_state("schema") or {}).get("missing")
+    except Exception:
+        missing = (store.get_state("schema") or {}).get("missing")
     if missing:
         out["schema"] = (f"Supabase is missing {len(missing)} columns the code saves ({', '.join(missing[:5])}). "
                          "Those values are being dropped. Rerun sql/schema.sql in Supabase's SQL editor.")

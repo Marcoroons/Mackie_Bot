@@ -414,3 +414,34 @@ def test_near_misses_are_not_reworked_unless_switched_on():
     factory.submit(store, settings(research_per_day=100), SimpleNamespace(messages=SimpleNamespace(batches=batches)))
     ids = [r["custom_id"] for r in batches.created[0]]
     assert len(ids) == 10 and not any("improve" in i for i in ids)
+
+
+def test_the_missing_column_reminder_clears_once_supabase_has_the_column():
+    from mackie import watchdog
+    from mackie.store import SupabaseStore
+
+    class Query:
+        def __init__(self, db, column=None):
+            self.db, self.column = db, column
+
+        def select(self, column):
+            return Query(self.db, column)
+
+        def limit(self, n):
+            return self
+
+        def execute(self):
+            if self.column in self.db.missing:
+                raise Exception(f"column research_trials.{self.column} does not exist")
+            return SimpleNamespace(data=[])
+
+    db = SimpleNamespace(missing={"rechecked", "capacity"})
+    db.table = lambda name: Query(db)
+    st, state = SupabaseStore.__new__(SupabaseStore), {"schema": {"missing": ["research_trials.capacity", "research_trials.rechecked"]}}
+    st.db, st.missing = db, set()
+    st.get_state, st.set_state = (lambda bot: state.get(bot) or {}), (lambda bot, s: state.update({bot: s}))
+    assert "schema" in watchdog.problems(st)
+    db.missing = {"capacity"}  # marco reruns sql/schema.sql, which now adds rechecked
+    assert st.recheck_missing() == ["research_trials.capacity"] and state["schema"]["missing"] == ["research_trials.capacity"]
+    db.missing = set()
+    assert "schema" not in watchdog.problems(st) and state["schema"]["missing"] == []
