@@ -376,7 +376,7 @@ def paper_winners(store, settings, new):
                       f"{better}", store=store)
     from .checks import shadows
 
-    shadows(store, new)  # failed only Monte Carlo or downturns: run on paper as a shadow, to check those rules
+    shadows(store, new)  # failed only the luck check, Monte Carlo or downturns: run on paper as a shadow
     return promoted
 
 

@@ -52,7 +52,7 @@ REASONS = {"no_result": "it never took a position",
                            "training years",
            "consistency": "it beat cash (a day trade: made money) in only half of its training and validation years "
                           "or fewer",
-           "params": "it has more than 6 settings that could be tuned, so it's easy to fit to the past",
+           "params": "it has more than 8 settings that could be tuned, so it's easy to fit to the past",
            "prop": "kept small enough to stay inside a prop firm's 5% daily and 10% total loss limits, it no longer "
                    "earned 4% a year",
            "costs": "at double the trading costs its validation Sharpe fell under the floor (0.5 swing, "

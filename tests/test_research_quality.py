@@ -42,7 +42,7 @@ def test_the_same_rules_under_another_name_are_one_recipe(days):
     assert len(first) == 1 and [t["name"] for t in again] == ["Wider"]  # the renamed copy isn't tested twice
 
 
-def test_the_luck_check_counts_distinct_recipes_not_rows(days, monkeypatch):
+def test_the_luck_check_counts_idea_families_not_rows(days, monkeypatch):
     counted = []
     monkeypatch.setattr(loop, "_dsr", lambda v, n, spread: counted.append(n) or 0.0)
     store = MemoryStore(verbose=False)
@@ -51,7 +51,9 @@ def test_the_luck_check_counts_distinct_recipes_not_rows(days, monkeypatch):
         store.insert("research_trials", {"name": name, "recipe": {**recipe, "name": name}, "status": "tested",
                                          "validation": {"sharpe": 0.1, "spy_sharpe": 0.5}})
     loop.score(store, days, [variant("New", 0.7)], {"model": "m"}, kind="day")
-    assert counted == [2]  # three copies of one recipe and one new one
+    assert counted == [1]  # three copies of one recipe and a new version of the same idea (another gap size)
+    pair = {**variant("Pair", 0.7)[2], "entry": "pair_reversion", "hedge": "SPY"}
+    assert len({loop.family(r) for r in (recipe, variant("New", 0.7)[2], pair)}) == 2
 
 
 def test_an_idea_gets_the_locked_test_once(days, monkeypatch):
