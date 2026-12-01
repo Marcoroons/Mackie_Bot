@@ -130,6 +130,7 @@ alter table research_trials add column if not exists monte_carlo jsonb;
 alter table research_trials add column if not exists downturns jsonb;
 alter table research_trials add column if not exists checks jsonb;    -- the numbers behind money .. params and costs
 alter table research_trials add column if not exists capacity jsonb;  -- dollars it could run (shown only), or a note
+alter table research_trials add column if not exists rechecked text;  -- why a later re-test changed its result (recheck.py, backfill.py)
 
 -- Day trading studio: strategies (with every version), Claude's chats, carrot points and lessons
 create table if not exists daytrade_strategies (

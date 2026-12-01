@@ -96,6 +96,24 @@ class SupabaseStore:
                         pass
         raise RuntimeError(f"could not save to {table}")
 
+    def recheck_missing(self):
+        """Asks Supabase for each column the record says is missing, and forgets the ones it now has, so the
+        watchdog's reminder stops once sql/schema.sql has been rerun (it used to stay until the worker applied the
+        schema itself). Returns what is still missing."""
+        state = self.get_state("schema") or {}
+        missing = set(state.get("missing") or []) | self.missing
+        still = set()
+        for name in missing:
+            table, _, column = name.partition(".")
+            try:
+                self.db.table(table).select(column).limit(1).execute()
+            except Exception:
+                still.add(name)
+        self.missing = still
+        if sorted(still) != sorted(state.get("missing") or []):
+            self.set_state("schema", {"missing": sorted(still), "ts": now().isoformat()})
+        return sorted(still)
+
     def insert(self, table, row):
         result = self._tolerant(table, row, lambda r: self.db.table(table).insert(r).execute())
         return result.data[0] if result.data else None
