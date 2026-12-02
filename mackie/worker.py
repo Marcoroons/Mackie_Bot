@@ -158,6 +158,12 @@ def nightly(settings, store, broker=None):
             recheck(store, close)
         except Exception:
             print(f"sharpe recheck failed\n{traceback.format_exc(limit=3)}")
+        try:  # once: near-winners that failed only the luck check run on paper as shadows (marco, 2026-12-01)
+            from .research.checks import shadow_near_winners
+
+            shadow_near_winners(store)
+        except Exception:
+            print(f"near-winner shadows failed\n{traceback.format_exc(limit=3)}")
         try:  # once: old winners that never reached the paper desk, re-tested on today's rules (research/backfill.py)
             from .research.backfill import run as backfill
 

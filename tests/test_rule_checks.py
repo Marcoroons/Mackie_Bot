@@ -18,6 +18,16 @@ def trial(i, failed_at=None, status="tested", days_ago=1):
             "validation": {"sharpe": 1.0, "spy_sharpe": 0.5}, "ts": (now() - timedelta(days=days_ago)).isoformat()}
 
 
+def idea(i):
+    """A recipe of its own idea family (loop.family): a different blend of signal kinds or market filter for each i."""
+    from itertools import combinations
+
+    kinds = ["trend", "momentum", "absolute_momentum", "mean_reversion", "breakout"]
+    blends = [c for n in range(1, 6) for c in combinations(kinds, n)]
+    return {**RECIPE, "signals": [{"type": k, "params": {}, "weight": 1.0} for k in blends[i % 31]],
+            "regime_filter": i >= 31}
+
+
 def test_funnel_counts_each_rule():
     trials = ([trial(i, "validation") for i in range(6)] + [trial(10, "dsr"), trial(11, "monte_carlo"),
               trial(12, None, "promoted"), trial(13, "validation", days_ago=30)])
@@ -34,8 +44,18 @@ def test_funnel_counts_each_rule():
 def test_shadows_run_on_paper_and_get_a_verdict(monkeypatch):
     store, sent = MemoryStore(verbose=False), []
     monkeypatch.setattr("mackie.notify.notify", lambda title, *a, **kw: sent.append(title))
-    added = checks.shadows(store, [trial(1, "monte_carlo"), trial(2, "downturn"), trial(3, "dsr"), trial(4, None, "promoted")])
-    assert [t["id"] for t in added] == [1, 2]
+    near, far, clone = trial(3, "dsr"), trial(5, "dsr"), trial(6, "monte_carlo")
+    near.update(dsr=0.6, recipe=idea(3)); far.update(dsr=0.2, recipe=idea(5))
+    found = [trial(1, "monte_carlo"), trial(2, "downturn"), near, far, clone, trial(4, None, "promoted")]
+    found[1]["recipe"] = idea(2)
+    added = checks.shadows(store, found)
+    # one per idea family (6 is a version of 1's idea); a luck-check failure only if it came close (3, not 5)
+    assert sorted(t["id"] for t in added) == [1, 2, 3]
+    assert checks.shadows(store, [trial(7, "downturn")]) == []  # its idea already has a shadow running
+    for s in (items := paper.strategies(store)):
+        if s["failed_at"] == "dsr":
+            items.remove(s)
+    paper._save(store, items)
     items = paper.strategies(store)
     assert {s["status"] for s in items} == {"shadow"} and items[0]["failed_at"] == "monte_carlo"
     assert paper.pipeline(store)["shadows"] == 2
@@ -54,8 +74,24 @@ def test_shadows_run_on_paper_and_get_a_verdict(monkeypatch):
     assert r["finished"] == 2 and r["beat_spy"] == 2 and r["running"] == 0 and r["by_rule"]["downturn"] == 1
 
     store2 = MemoryStore(verbose=False)
-    checks.shadows(store2, [trial(i, "downturn") for i in range(checks.SHADOW_MAX + 5)])
+    many = [trial(i, "downturn") for i in range(checks.SHADOW_MAX + 5)]
+    for i, t in enumerate(many):
+        t["recipe"] = idea(i)
+    checks.shadows(store2, many)
     assert len(paper.strategies(store2)) == checks.SHADOW_MAX
+
+
+def test_near_winners_go_on_as_shadows_once(monkeypatch):
+    store, sent = MemoryStore(verbose=False), []
+    monkeypatch.setattr("mackie.notify.notify", lambda title, *a, **kw: sent.append(title))
+    for i, (sharpe, rec) in enumerate([(1.4, idea(1)), (1.43, idea(1)), (1.2, idea(2)), (0.9, idea(3))], 1):
+        store.insert("research_trials", {"name": f"N{i}", "recipe": rec, "status": "tested", "failed_at": "dsr",
+                                         "dsr": 0.4, "validation": {"sharpe": sharpe, "spy_sharpe": 1.0}})
+    store.insert("research_trials", {"name": "Other", "recipe": idea(4), "status": "tested", "failed_at": "money",
+                                     "validation": {"sharpe": 2.0}})
+    assert checks.shadow_near_winners(store, limit=2) == ["N2", "N3"]  # best of each idea, best ideas first
+    assert {s["status"] for s in paper.strategies(store)} == {"shadow"} and len(sent) == 1
+    assert checks.shadow_near_winners(store) is None  # once
 
 
 def test_calibrate_runs_the_known_strategies():

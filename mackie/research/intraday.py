@@ -11,8 +11,8 @@ The years are split like the daily research, and the same rules decide (mackie/r
   at least MIN_TRADES trades;
   growth at least 4% a year (no cash to beat: nothing is held overnight), also at a size inside prop-firm loss
   limits; at least half the training Sharpe;
-  a positive return in more than half of the years 2016-2023; at most 6 tunable settings (count_params); the
-  deflated Sharpe after counting every day-trade strategy tried; the 20% nudge test; the same Sharpe floor at twice
+  a positive return in more than half of the years 2016-2023; at most 8 tunable settings (count_params); the
+  deflated Sharpe after counting every day-trade idea family tried; the 20% nudge test; the same Sharpe floor at twice
   COST_PCT; then Monte Carlo and the sell-offs
 - capacity (capacity(), shown only): dollars it could run before its average trade is over 1% of the least traded
   market's median daily dollar volume in the validation years, from the 5-minute bars' volume
@@ -274,13 +274,14 @@ How to work:
   round, robust settings over fitting. Vary one or two things against the best ideas so far, and keep some proposals
   exploring different entry rules and markets.
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
-  counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
+  counting every idea family tried; it needs 0.85). Don't chase small validation gains or keep re-tuning one idea:
+  look for different ideas that are strong in both periods.
 - Costs matter most for day trades: an average trade has to clear {2 * COST_PCT:.2f}% comfortably.
 - A strategy must still make money without its best 5% of trades, and make money in 90% of 1,000 reshuffles of
   its validation years, so many small reliable wins beat a few big lucky ones.
 - It must lose no more than SPY over the late-2018 sell-off, the 2020 Covid crash and the 2022 bear market.
 - It must also grow at least 4% a year in validation, keep at least half its training Sharpe there, make money in
-  more than half of the years 2016-2023, keep that Sharpe at double the costs, and have at most 6 tunable settings
+  more than half of the years 2016-2023, keep that Sharpe at double the costs, and have at most 8 tunable settings
   (the entry rule's settings, each stop or day filter switched on, target_value unless the target is "natural",
   and each time or trades-per-day limit moved from its default).
 - Prop-firm limits: sized to keep its worst day under 4% and its worst drop under 8% of the account (80% of a prop

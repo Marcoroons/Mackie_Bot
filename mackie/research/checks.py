@@ -4,8 +4,11 @@ Three ways to find out, all in code (no Claude spend):
 
 1. Pass-rate funnel (`funnel`). How many strategies reached and passed each rule, over the last 7 days and in
    total, split by swing and day. If almost nothing passes, the rule that rejects the most is the one to look at.
-2. Shadow paper desk (`shadows`). A strategy that passed the earlier rules and failed only one of the last two
-   before the locked test (Monte Carlo or downturns, SHADOW_RULES) still runs on the paper desk, marked "shadow", up to SHADOW_MAX at a time. It can
+2. Shadow paper desk (`shadows`). A strategy that passed the earlier rules and failed the luck check, Monte Carlo
+   or downturns (SHADOW_RULES) still runs on the paper desk, marked "shadow", up to SHADOW_MAX at a time and one
+   per idea family (loop.family), so the desk isn't filled with versions of one idea. A luck-check failure also
+   needs a deflated Sharpe of at least SHADOW_MIN_DSR. On 2026-12-01 (marco's choice) the best version of each
+   family that had failed only the luck check went on as shadows once (`shadow_near_winners`). A shadow can
    never graduate. After the same months as a real one it gets a verdict: did it make money and beat SPY? Over a few
    months that tells you how often those rules rejected something good. Its holdout years stay untouched.
 3. Known-strategy check (`calibrate`). Well-known strategies people have traded for decades go through the same
@@ -25,8 +28,11 @@ LABELS = {"validation": "Steady profit in the test years", "money": "Earn 4% a y
           "prop": "Fit prop-firm limits",
           "dsr": "Not luck (deflated Sharpe)", "robust": "Survive 20% nudges", "costs": "Survive double costs",
           "monte_carlo": "Monte Carlo reshuffles", "downturn": "Past sell-offs", "holdout": "Locked test"}
-SHADOW_RULES = ("monte_carlo", "downturn")
+SHADOW_RULES = ("dsr", "monte_carlo", "downturn")
 SHADOW_MAX = 30
+SHADOW_MIN_DSR = 0.5  # a luck-check failure this close to the bar (0.85) runs as a shadow
+SHADOW_ONE_OFF = 10  # near-winners put on as shadows once, on 2026-12-01
+NEAR_WINNERS = "near_winner_shadows"  # bot_state: when that was done
 CALIBRATION = "rule_calibration"
 
 KNOWN = [
@@ -78,21 +84,62 @@ def funnel(trials, days=7, today=None):
     return out
 
 
-def shadows(store, new):
-    """Puts tonight's strategies that failed only a later rule on the paper desk as shadows. Returns them."""
-    from ..paper import add, strategies
-    from .loop import kind_of
+def _shadow_worthy(t, min_dsr=SHADOW_MIN_DSR):
+    if not t.get("id") or t.get("failed_at") not in SHADOW_RULES:
+        return False
+    return t["failed_at"] != "dsr" or (t.get("dsr") or 0) >= min_dsr
 
-    running = sum(1 for s in strategies(store) if s.get("status") == "shadow")
+
+def _add_shadows(store, picks):
+    """Adds `picks` (best first) as shadows, one per idea family and never one whose family is already on the
+    desk, up to SHADOW_MAX running. Returns those added."""
+    from ..paper import add, strategies
+    from .loop import family, kind_of
+
+    on_desk = [s for s in strategies(store) if s.get("status") in ("shadow", "paper", "awaiting", "graduated")]
+    running = sum(1 for s in on_desk if s.get("status") == "shadow")
+    taken = {family(s.get("recipe") or {}) for s in on_desk}
     added = []
-    for t in new:
+    for t in picks:
         if running >= SHADOW_MAX:
             break
-        if t.get("failed_at") in SHADOW_RULES and t.get("id"):
-            add(store, t, kind=kind_of(t), status="shadow")
-            added.append(t)
-            running += 1
+        f = family(t.get("recipe") or {})
+        if f in taken:
+            continue
+        add(store, t, kind=kind_of(t), status="shadow")
+        taken.add(f)
+        added.append(t)
+        running += 1
     return added
+
+
+def shadows(store, new):
+    """Puts tonight's strategies that failed only the luck check, Monte Carlo or downturns on the paper desk as
+    shadows, the best of each idea family first. Returns them."""
+    picks = [t for t in new if _shadow_worthy(t)]
+    return _add_shadows(store, sorted(picks, key=lambda t: -((t.get("validation") or {}).get("sharpe") or 0)))
+
+
+def shadow_near_winners(store, limit=SHADOW_ONE_OFF):
+    """Once: the best version of each idea family that failed only the luck check before it was loosened
+    (2026-12-01) goes on the paper desk as a shadow, up to `limit`. Returns the names, or None if already done."""
+    from ..trials import full, index
+
+    if (store.get_state(NEAR_WINNERS) or {}).get("done"):
+        return None
+    light = [t for t in index(store) if t.get("failed_at") == "dsr"]
+    rows = sorted(full(store, [t["id"] for t in light]).values(),
+                  key=lambda t: -((t.get("validation") or {}).get("sharpe") or 0))
+    added = _add_shadows(store, [t for t in rows if t.get("recipe")][: limit * 20])[:limit]
+    store.set_state(NEAR_WINNERS, {"done": now().isoformat(), "added": [t["name"] for t in added]})
+    if added:
+        from ..notify import notify
+
+        notify(f"{len(added)} near-winners now run on paper as shadows",
+               "They failed only the luck check. Shadows never graduate; after 2 months each gets a verdict.",
+               detail="The best version of each idea that failed only the luck check: "
+                      + "; ".join(t["name"] for t in added) + ".", store=store)
+    return [t["name"] for t in added]
 
 
 def shadow_report(store):
@@ -110,12 +157,12 @@ def calibrate(store, close):
     """Runs the known strategies through every rule except the holdout (loop.gates, the same code research uses).
     Saves and returns the results."""
     from . import engine
-    from .loop import _dsr, gates, kind_of
+    from .loop import _dsr, family, gates, kind_of
 
     trials = [t for t in store.rows("research_trials") if kind_of(t) == "swing"]
     sharpes = [t["validation"]["sharpe"] for t in trials if t.get("validation")]
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
-    n = max(len(trials), 1)
+    n = max(len({family(t['recipe']) for t in trials if t.get('recipe')}), 1)  # idea families, as research counts
     results = []
     for name, what, recipe in KNOWN:
         recipe = {"name": name, "hypothesis": what, **recipe}

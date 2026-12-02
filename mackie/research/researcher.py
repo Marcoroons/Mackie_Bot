@@ -36,14 +36,15 @@ How to work:
   Prefer economic reasons over fitting. Vary one or two things against the best ideas so far, and keep some
   proposals exploring different families.
 - Many trials make lucky results likely, so the leaderboard shows a deflated Sharpe (chance the edge is real after
-  counting every trial). Don't chase small validation gains; look for ideas that are strong in both periods.
+  counting every idea family tried; it needs 0.85). Don't chase small validation gains or keep re-tuning one idea:
+  look for different ideas that are strong in both periods.
 - The validation years are also reshuffled in month-long blocks 1,000 times; a strategy must earn more than cash in
   90% of those runs, so an edge that comes from one lucky stretch fails.
 - It must also lose no more than SPY in each past sell-off it traded through (2000-02, 2008, 2011, 2015-16 and
   late 2018), so a strategy that is mostly leverage on the market fails. Trend filters, bonds or cash help here.
 - Code also checks, before the luck test: validation growth at least 4% a year above cash at the strategy's own
   risk (a near-cash strategy fails); validation Sharpe at least half the training Sharpe; beating cash in more than
-  half of the years 1995-2019; and at most 6 tunable settings (each signal's params, one weight per extra signal,
+  half of the years 1995-2019; and at most 8 tunable settings (each signal's params, one weight per extra signal,
   regime_days, target_vol, leverage above 1x). After the nudge test its Sharpe must still be at least the floor at double trading costs,
   so fast-trading strategies need a big edge. Simple strategies with few settings pass most often.
 - Prop-firm limits: a prop account is closed after a 5% day or a 10% drop from the high. Code finds the size that

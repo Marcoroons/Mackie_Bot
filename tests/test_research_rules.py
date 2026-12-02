@@ -93,10 +93,10 @@ def test_consistency_needs_more_than_half_the_years(close):
     assert not loop.consistency({"2020": 0.1, "2021": -0.1})["passed"] and not loop.consistency({})["passed"]
 
 
-def test_params_allows_at_most_six_settings(close, monkeypatch):
-    busy = hold("GLD", signals=[MOMENTUM, {"type": "mean_reversion", "params": {}, "weight": 0.1}])
+def test_params_allows_at_most_eight_settings(close, monkeypatch):
+    busy = hold("GLD", signals=[MOMENTUM, {"type": "mean_reversion", "params": {}, "weight": 0.1}], target_vol=0.1)
     t = scored(close, busy)
-    assert t["failed_at"] == "params" and t["checks"]["params"]["count"] == 8  # 3 + 4 + one blend weight
+    assert t["failed_at"] == "params" and t["checks"]["params"]["count"] == 9  # 3 + 4 + one blend weight + target_vol
     assert t["checks"]["consistency"]["passed"] and "holdout" not in t
     assert engine.count_params(hold("GLD", regime_filter=True, regime_days=200, target_vol=0.1, max_leverage=2.0)) == 6
     assert engine.count_params(hold("GLD", target_vol=0.1)) == 4
@@ -129,7 +129,7 @@ def test_rule_lists_funnel_and_reasons_include_the_new_rules():
     new = ["money", "walk_forward", "consistency", "params", "prop", "costs"]
     assert checks.RULES == ["validation", *new[:5], "dsr", "robust", "costs", "monte_carlo", "downturn", "holdout"]
     assert set(checks.RULES) <= set(checks.LABELS) and set(new) <= set(optimise.REASONS)
-    assert checks.LABELS["money"] == "Earn 4% a year above cash" and checks.SHADOW_RULES == ("monte_carlo", "downturn")
+    assert checks.LABELS["money"] == "Earn 4% a year above cash" and checks.SHADOW_RULES == ("dsr", "monte_carlo", "downturn")
     trials = [{"id": i, "recipe": hold("GLD"), "failed_at": f, "status": "tested", "validation": {"sharpe": 1, "spy_sharpe": 0.5},
                "ts": pd.Timestamp.now(tz="UTC").isoformat()} for i, f in enumerate(["money", "params", "costs", "dsr"], 1)]
     rules = {r["rule"]: r for r in checks.funnel(trials)["recent"]["swing"]["rules"]}
@@ -179,9 +179,9 @@ def test_day_strategy_passes_every_rule_and_has_a_capacity(days):
 
 def test_day_strategy_with_too_many_settings_fails_params(days):
     busy = {**FADE, "name": "Busy fade", "max_gap_pct": 10, "min_gap_pct": 0.1, "stop_pct": 5.0, "latest_entry": "15:30",
-            "exit_time": "15:55"}  # none of these change its trades much, but each is one more thing to fit
+            "exit_time": "15:55", "trail_pct": 2.0, "trend_days": 5}  # none change its trades much; each is one more to fit
     t = day_trial(days, busy)
-    assert t["failed_at"] == "params" and t["checks"]["params"]["count"] == 7
+    assert t["failed_at"] == "params" and t["checks"]["params"]["count"] == 9
     assert all(t["checks"][r]["passed"] for r in ("money", "walk_forward", "consistency"))
 
 

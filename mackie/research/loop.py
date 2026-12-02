@@ -16,7 +16,7 @@ Promotion rules (all in code, none up to Claude), cheapest first. The keys are w
    Out of sample falling to under half of in sample usually means the settings were fitted to the training years.
 4. consistency: a positive return above cash (day: a positive return) in more than half of the calendar years of
    training and validation together (never the holdout).
-5. params: at most MAX_PARAMS (6) settings that could be tuned (engine.count_params, intraday.count_params).
+5. params: at most MAX_PARAMS (8; 6 until 2026-12-01) settings that could be tuned (engine.count_params, intraday.count_params).
 6. prop: the limits of the prop firm marco plans to use, PROP_FIRM (FTMO's 2-Step Challenge on a Swing account, read
    from ftmo.com on 2026-11-23): the account is lost on one day down PROP_DAILY_LOSS (5%) or once it is down
    PROP_MAX_DRAWDOWN (10%). FTMO counts the 10% from the starting balance; here it is counted from the high, which
@@ -28,7 +28,12 @@ Promotion rules (all in code, none up to Claude), cheapest first. The keys are w
    `best_day` (the best day's share of the validation profit: FTMO's 1-Step and most other firms cap it at 50%)
    and `unmapped` (markets it trades that FTMO has no market for: FTMO trades index, gold, oil and big-stock CFDs,
    not ETFs).
-7. dsr: deflated Sharpe on validation is at least MIN_DSR after counting every trial so far.
+7. dsr: deflated Sharpe on validation is at least MIN_DSR (0.85) after counting every idea family tried so far
+   (family(): which kinds of signal it blends and whether it uses the market filter, for swing; the entry rule, side
+   and whether it is a pair, for day trades). Until 2026-12-01 it counted every distinct recipe and needed 0.95:
+   research had tried about 1,450 recipes but only about 40 families, most of them small changes to one breakout
+   idea, so each tweak raised the bar as if it were a new idea and the best family scored 0.4. marco chose to
+   loosen it on 2026-12-01; strategies that fail it (and Monte Carlo or downturns) still run as shadows.
 8. robust: nudging every setting 20% up or down keeps at least 70% of the validation Sharpe.
 9. costs: at COST_STRESS (2x) the trading costs, the validation Sharpe is still at least the floor.
 10. monte_carlo (mackie/research/montecarlo.py): resampling the validation years, it earns more than cash in at
@@ -46,8 +51,8 @@ Promotion rules (all in code, none up to Claude), cheapest first. The keys are w
     puts them on paper beside it; otherwise "not_better". t["checks"]["locked"] says whose result was used.
 
 Two recipes with the same rules are one trial whatever they're called (_key leaves the name and the hypothesis out
-and ignores the order of markets and signals), and the deflated Sharpe counts distinct recipes, so a duplicate
-neither gets tested twice nor raises the bar for everything else.
+and ignores the order of markets and signals), so a duplicate isn't tested twice. The deflated Sharpe counts idea
+families (family()), not recipes, so a new version of an idea doesn't raise the bar for everything else.
 
 A strategy that passes rules 1-11 also gets a factor check (t["checks"]["factors"], mackie/research/factors.py):
 how much of its return the market, size, value and momentum factors explain. Shown, never a rule.
@@ -66,11 +71,11 @@ from ..store import now
 from . import downturns, engine, factors, intraday, montecarlo
 from .researcher import to_dict
 
-MIN_DSR = 0.95
+MIN_DSR = 0.85
 ROBUST_KEEP = 0.7
 MIN_EDGE_OVER_CASH = 0.04  # a year, above cash (day trades: growth itself)
 WALK_FORWARD_KEEP = 0.5    # validation Sharpe must be at least this share of the training Sharpe
-MAX_PARAMS = 6
+MAX_PARAMS = 8
 COST_STRESS = 2.0          # the cost test runs the validation years at this multiple of the usual costs
 PROP_FIRM = "FTMO 2-Step (Swing account)"  # the firm and account the prop rule is built on (ftmo.com, 2026-11-23)
 PROP_DAILY_LOSS = 0.05     # FTMO 2-Step: the account may not lose more than 5% of its starting balance in one day
@@ -385,14 +390,15 @@ def score(store, close, recipes, round_info, kind="swing", errors=None):
                     "parent_id": extra[0] if extra else None, "origin": extra[1] if len(extra) > 1 else "claude"})
         years.append(scores.get("years"))
 
-    # Deflate every validation Sharpe by the number of distinct recipes tried and how spread out their Sharpes are
+    # Deflate every validation Sharpe by the number of idea families tried and how spread out their Sharpes are
     everything = trials + new
+    families = {family(t["recipe"]) for t in everything if t.get("recipe")}
     sharpes = [t["validation"]["sharpe"] for t in everything if t.get("validation")]
     spread = float(np.std(sharpes)) if len(sharpes) > 1 else 0.0
     broken = set()
     for t, yearly in zip(new, years):
         try:
-            t["dsr"] = _dsr(t["validation"], len(seen), spread)
+            t["dsr"] = _dsr(t["validation"], len(families), spread)
             t["capacity"] = lab.capacity(t["recipe"], close)
             t["failed_at"] = gates(t, close, lab, yearly)
         except Exception as e:
@@ -466,6 +472,16 @@ def _same(v):
     if isinstance(v, dict):
         return {k: _same(x) for k, x in v.items() if k not in LABEL}
     return [_same(x) for x in v]
+
+
+def family(recipe):
+    """The idea a recipe belongs to, for counting how many ideas were tried (the luck check) and for picking one
+    shadow per idea. Swing: the kinds of signal it blends and whether it uses the market filter. Day: the entry rule,
+    the side and whether it trades a pair. Settings, markets and sizing are versions of the same idea."""
+    if recipe.get("engine") == "day" or recipe.get("entry"):
+        return f"day:{recipe.get('entry')}:{recipe.get('direction')}:{bool(recipe.get('hedge'))}"
+    kinds = sorted({str(s.get("type")) for s in recipe.get("signals") or [] if isinstance(s, dict)})
+    return f"swing:{'+'.join(kinds)}:{bool(recipe.get('regime_filter'))}"
 
 
 def _key(recipe):
