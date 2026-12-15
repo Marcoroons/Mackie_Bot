@@ -108,7 +108,8 @@ def problems(store, at=None, main=None):
                               "Railway deploy logs.")
     factory = store.get_state("research_factory") or {}
     tested = _time((factory.get("last") or {}).get("ts"))
-    if factory and (not tested or at - tested > RESEARCH_QUIET):  # an empty factory: research never set up
+    paused = (store.get_state("settings") or {}).get("research_enabled") is False  # switched off on purpose
+    if factory and not paused and (not tested or at - tested > RESEARCH_QUIET):  # an empty factory: never set up
         why = "No research batch has been tested " + (f"for {_ago(tested, at)}" if tested else "yet") + "."
         if factory.get("batch_id"):
             sent = _time(factory.get("submitted"))

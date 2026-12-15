@@ -566,6 +566,7 @@ async function renderSettings() {
         <div id="claude-limits">${slider("agent_daily_spend", 0.5)}${slider("max_trades_per_day", 1)}</div>
       </div>
       <div class="card set"><h3>Research and paper</h3>
+        <div class="toggle-row"><div class="f"><b>Nightly research</b><div class="desc" style="margin-top:2px">Off: Claude designs no new strategies, so research costs nothing. The paper desk, shadows and the 8pm report keep running.</div></div><button class="switch ${s.values.research_enabled ? "on" : ""}" id="research-on"></button></div>
         <div id="desk-limits">${slider("strategy_share", 0.05)}${slider("research_per_day", 10)}${slider("graduate_months_swing", 1)}${slider("graduate_months_day", 1)}${slider("graduate_trades_swing", 5)}${slider("graduate_trades_day", 10)}</div>
       </div>
       <div class="card set"><h3>Trading</h3>
@@ -582,7 +583,7 @@ $("#settings-body").addEventListener("input", e => {
   if (e.target.type === "range") $(`[data-val="${e.target.name}"]`).textContent = fmtSetting(e.target.name, Number(e.target.value));
 });
 $("#settings-body").addEventListener("click", e => {
-  if (e.target.id === "trading") e.target.classList.toggle("on");
+  if (e.target.id === "trading" || e.target.id === "research-on") e.target.classList.toggle("on");
   const ap = e.target.closest("[data-approval]");
   if (ap) $$("#approval-mode button").forEach(b => b.classList.toggle("on", b === ap));
   const m = e.target.closest("[data-mode]");
@@ -597,6 +598,8 @@ function fmtSetting(k, v) {
 $("#save-settings").onclick = async () => {
   const body = {}, on = $("#trading").classList.contains("on");
   if (on !== settingsData.values.trading_enabled) body.trading_enabled = on;
+  const research = $("#research-on").classList.contains("on");
+  if (research !== settingsData.values.research_enabled) body.research_enabled = research;
   const mode = $("#trader-mode .on")?.dataset.mode;
   if (mode && mode !== settingsData.values.trader_mode) body.trader_mode = mode;
   const approval = $("#approval-mode .on")?.dataset.approval;

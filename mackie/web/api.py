@@ -304,7 +304,7 @@ def create_app(settings=None, store=None, broker=None, claude_client=None):
                 "history": (store.get_state("settings") or {}).get("history", [])[-10:]}
 
     def _show(k, v):
-        if k == "trading_enabled":
+        if k in ("trading_enabled", "research_enabled"):
             return "on" if v else "off"
         if k == "trader_mode":
             return TRADER_MODES.get(v, v)
@@ -325,7 +325,7 @@ def create_app(settings=None, store=None, broker=None, claude_client=None):
             if k not in EDITABLE:
                 raise HTTPException(422, f"{k} can't be changed here.")
             label, low, high = EDITABLE[k]
-            if k == "trading_enabled":
+            if k in ("trading_enabled", "research_enabled"):
                 v = bool(v)
             elif k == "trader_mode":
                 if v not in TRADER_MODES:
