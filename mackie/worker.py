@@ -198,7 +198,7 @@ def nightly(settings, store, broker=None):
         scoreboard_update(store, broker, close)
     except Exception:
         print(f"claude scoreboard failed\n{traceback.format_exc(limit=3)}")
-    if settings.anthropic_key:
+    if settings.anthropic_key and settings.with_overrides(store).research_enabled:  # off on the Settings page: no spend
         try:
             from .research.factory import submit
 
@@ -333,6 +333,22 @@ def agreed_limits(store):
     return changes
 
 
+def research_paused(store):
+    """Once: nightly research off (marco, 2026-12-15: nothing was passing and it cost money every night; he will
+    come back with ideas). It can be switched on again on the Settings page."""
+    saved = store.get_state("settings") or {}
+    if saved.get("research_paused_once"):
+        return []
+    saved["research_paused_once"] = now().isoformat()
+    changes = []
+    if saved.get("research_enabled") is not False:
+        saved["research_enabled"] = False
+        changes.append("Nightly research: on to off (asked by marco)")
+        saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changes}]
+    store.set_state("settings", saved)
+    return changes
+
+
 def research_100(store):
     """Once: 100 strategies a night, not 300 (marco, 2026-11-24). Every extra trial raises the "was this luck" bar
     for all the others, and nothing was passing. Lowers a value saved earlier on the Settings page; it can be
@@ -380,6 +396,7 @@ def run(settings, broker, store):
     agreed_limits(store)
     swing_months(store)
     research_100(store)
+    research_paused(store)
     print(f"worker started: checking every {every}s"
           + ("" if settings.trading_enabled else " (TRADING_ENABLED=false: no new trades)"))
     while True:

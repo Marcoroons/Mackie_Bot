@@ -172,3 +172,27 @@ def test_telegram_takes_ideas_and_shows_the_scoreboard_not_crypto(monkeypatch):
     bot.handle({"message": {"chat": {"id": 5}, "text": "/status"}})
     assert "Claude desk test: -1.0% vs SPY +2.0% since 2026-11-21, 30 days left" in calls[-1]
     assert "rypto" not in calls[-1]
+
+
+def test_research_pauses_once_and_sends_no_batch_while_off(monkeypatch):
+    from mackie import watchdog
+
+    store, broker, sent = MemoryStore(verbose=False), FakeBroker(equity=100_000), []
+    store.set_state("settings", {"research_per_day": 100})
+    assert worker.research_paused(store) == ["Nightly research: on to off (asked by marco)"]
+    assert Settings().with_overrides(store).research_enabled is False and worker.research_paused(store) == []
+    monkeypatch.setattr(worker, "_closes", lambda: spy(500.0))
+    monkeypatch.setattr("mackie.paper.update", lambda *a, **k: None)
+    for name in ("mackie.market.update", "mackie.research.recheck.run", "mackie.research.optimise.tune",
+                 "mackie.research.checks.calibrate"):
+        monkeypatch.setattr(name, lambda *a, **k: [])
+    monkeypatch.setattr("mackie.research.factory.submit", lambda *a, **k: sent.append(1))
+    worker.nightly(Settings(anthropic_key="a"), store, broker)
+    assert sent == []  # off: nothing goes to Claude
+    old = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
+    store.set_state("research_factory", {"last": {"ts": old}})
+    assert "research_stale" not in watchdog.problems(store)  # switched off on purpose: no alarm
+    store.set_state("settings", {**store.get_state("settings"), "research_enabled": True})  # marco turns it back on
+    assert worker.research_paused(store) == [] and "research_stale" in watchdog.problems(store)
+    worker.nightly(Settings(anthropic_key="a"), store, broker)
+    assert sent == [1]

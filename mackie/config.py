@@ -26,6 +26,7 @@ CLAUDE_SHARE = {"claude": 1.0, "share": 0.6, "code": 0.0}
 APPROVAL_MODES = {"ask": "Claude asks you before each new trade", "auto": "Claude trades on its own"}
 EDITABLE = {
     "trading_enabled": ("Bots are trading", None, None),
+    "research_enabled": ("Nightly research", None, None),
     "trader_mode": ("Who trades", None, None),
     "approval_mode": ("Claude's trades", None, None),
     "agent_daily_spend": ("Claude spend per day ($)", 0.5, 50),
@@ -93,6 +94,9 @@ class Settings:
     # Research factory (mackie/research/factory.py): strategies Claude designs per day, tested by the code
     research_model: str = field(default_factory=lambda: _env("RESEARCH_MODEL", "claude-sonnet-5-5"))
     research_per_day: int = field(default_factory=lambda: int(_env("RESEARCH_PER_DAY", 100)))
+    # Nightly research on or off (Settings page). Off: no new batch is sent to Claude, so research costs nothing;
+    # a batch already sent is still tested, and the paper desk, shadows and the 8pm report keep running.
+    research_enabled: bool = field(default_factory=lambda: _env("RESEARCH_ENABLED", "true").lower() != "false")
     # Re-working strategies that nearly passed (the code tuner and Claude's "improve these" requests). Off since
     # 2026-11-24: a quarter of all trials were versions of earlier ones, and research kept circling one idea.
     # Winners on paper are still looked at again. IMPROVE_NEAR_MISSES=true turns it back on.
