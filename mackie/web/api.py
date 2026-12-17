@@ -51,7 +51,7 @@ def _token(password, expires):
     return f"{expires}.{sig}"
 
 
-def create_app(settings=None, store=None, broker=None, claude_client=None):
+def create_app(settings=None, store=None, broker=None, claude_client=None, terminal_source=None):
     settings = settings or Settings()
     store = store or make_store(settings)
     if broker is None and settings.alpaca_key:
@@ -348,6 +348,63 @@ def create_app(settings=None, store=None, broker=None, claude_client=None):
             saved["history"] = (saved.get("history") or [])[-49:] + [{"ts": now().isoformat(), "changes": changed}]
         store.set_state("settings", saved)
         return get_settings()
+
+    # Terminal: charts, quotes, fundamentals, macro and news from free sources (mackie/web/terminal.py)
+
+    from . import terminal as term
+
+    source = terminal_source or term.YahooSource()
+
+    def _term(fn, *args):
+        try:
+            return fn(store, source, *args)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        except LookupError as e:
+            raise HTTPException(404, str(e))
+        except Exception as e:  # noqa: BLE001 - a data source being down shows as a message, not a crash
+            print(f"terminal {getattr(fn, '__name__', 'call')}{args}: {type(e).__name__}: {e}", flush=True)
+            raise HTTPException(502, f"Couldn't get that data right now ({type(e).__name__}). Try again in a minute.")
+
+    @app.get("/api/terminal/markets", dependencies=guard)
+    def term_markets():
+        return _term(term.markets)
+
+    @app.get("/api/terminal/chart/{symbol}", dependencies=guard)
+    def term_chart(symbol: str, range: str = "6M"):  # noqa: A002 - matches the page's ?range=
+        return _term(term.candles, symbol, range)
+
+    @app.get("/api/terminal/profile/{symbol}", dependencies=guard)
+    def term_profile(symbol: str):
+        return _term(term.profile, symbol)
+
+    @app.get("/api/terminal/financials/{symbol}", dependencies=guard)
+    def term_financials(symbol: str):
+        return _term(term.financials, symbol)
+
+    @app.get("/api/terminal/news/{symbol}", dependencies=guard)
+    def term_news(symbol: str):
+        return _term(lambda st, src, sym: term.news(st, src, broker, sym), symbol)
+
+    @app.get("/api/terminal/macro", dependencies=guard)
+    def term_macro():
+        return _term(term.macro)
+
+    @app.get("/api/terminal/search", dependencies=guard)
+    def term_search(q: str = ""):
+        return _term(term.search, q)
+
+    @app.get("/api/terminal/watchlist", dependencies=guard)
+    def term_watchlist():
+        return _term(term.watch_quotes)
+
+    @app.put("/api/terminal/watchlist", dependencies=guard)
+    def term_set_watchlist(symbols: list[str]):
+        try:
+            term.set_watchlist(store, symbols)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return term_watchlist()
 
     def connections():
         out = {"alpaca": {"ok": False, "detail": "Add ALPACA_API_KEY and ALPACA_SECRET_KEY on Railway."},

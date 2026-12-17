@@ -729,7 +729,7 @@ $("#v-research").addEventListener("click", e => {
 
 $("#period").onclick = e => { const b = e.target.closest("[data-p]"); if (!b) return; state.period = b.dataset.p; $$("#period button").forEach(x => x.classList.toggle("on", x === b)); renderHome().catch(showError("#home-body")); };
 const showError = sel => err => { if (!/log in/i.test(err.message)) $(sel).innerHTML = `<div class="err">${esc(err.message)}</div>`; };
-const views = {home: [renderHome, "#home-body"], claude: [renderClaude, "#claude-body"], research: [renderResearch, "#rlist"], strategies: [renderStrategies, "#slist"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"]};
+const views = {home: [renderHome, "#home-body"], claude: [renderClaude, "#claude-body"], research: [renderResearch, "#rlist"], strategies: [renderStrategies, "#slist"], activity: [renderActivity, "#alist"], preferences: [renderSettings, "#settings-body"], ...(window.TERMINAL_VIEW ? {terminal: window.TERMINAL_VIEW} : {})};
 function route() {
   const v = (location.hash || "#home").slice(1), ok = views[v] ? v : "home";
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "v-" + ok));

@@ -15,6 +15,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="terminal.css">
 </head>
 <body>
 <div class="app">
@@ -23,6 +24,7 @@
   <nav id="nav">
     <a href="#home" data-v="home">Home</a>
     <a href="#claude" data-v="claude">Claude</a>
+    <a href="#terminal" data-v="terminal">Terminal</a>
     <a href="#research" data-v="research">Research</a>
     <a href="#strategies" data-v="strategies">Strategies</a>
     <a href="#activity" data-v="activity">Activity</a>
@@ -35,7 +37,7 @@
   <div class="mode" id="mode"><b>Paper trading</b>Practice money only. No real trades.</div>
 </aside>
 <nav class="mobile-nav" id="mnav">
-  <a href="#home" data-v="home">Home</a><a href="#claude" data-v="claude">Claude</a><a href="#research" data-v="research">Research</a><a href="#strategies" data-v="strategies">Strategies</a>
+  <a href="#home" data-v="home">Home</a><a href="#claude" data-v="claude">Claude</a><a href="#terminal" data-v="terminal">Terminal</a><a href="#research" data-v="research">Research</a><a href="#strategies" data-v="strategies">Strategies</a>
   <a href="#activity" data-v="activity">Activity</a><a href="#preferences" data-v="preferences">Settings</a>
 </nav>
 
@@ -50,6 +52,30 @@
   <div class="head"><div class="t"><h1>Claude</h1><p class="sub">Claude makes the trading decisions inside a safety net it can't change. Here is its plan, what it did and why.</p></div>
     <button class="btn primary" id="claude-check">Check now</button></div>
   <div id="claude-body" class="col"><div class="loading">Loading...</div></div>
+</section>
+
+<section class="view col" id="v-terminal">
+  <div class="head"><div class="t"><h1>Terminal</h1><p class="sub">Any market in the world: charts, key numbers, results, news and macro. Free data, delayed about 15 minutes.</p></div>
+    <div class="tsearch"><input id="t-search" type="text" autocomplete="off" placeholder="Search a ticker or company: AAPL, DBS, Toyota, gold..."><div id="t-results" class="tresults" hidden></div></div></div>
+  <div class="tstrip" id="t-markets"><div class="loading">Loading world markets...</div></div>
+  <div class="tgrid">
+    <div class="card tcard" id="t-watch"><h3>Watchlist</h3><div id="t-watch-list"><div class="loading">Loading...</div></div><button class="btn" id="t-watch-add" style="margin-top:8px;width:100%">+ Add</button></div>
+    <div class="col tmain">
+      <div class="card tcard">
+        <div class="ttitle" id="t-title"><h2>Loading...</h2></div>
+        <div class="seg" id="t-ranges" style="align-self:flex-start"></div>
+        <div id="t-chart" class="tchart"></div>
+        <div class="tfoot" id="t-chart-foot"></div>
+        <div class="tidea"><textarea id="t-idea" class="field-text" rows="2"></textarea><button class="btn primary" id="t-idea-send">Send to research</button></div>
+        <div class="hint">Ideas wait in the idea box (Research page) for the next nightly batch. Research is off right now: switch it on in Settings when you're ready.</div>
+      </div>
+      <div class="row tpair"><div class="card tcard" id="t-profile" style="flex:1;min-width:0"></div><div class="card tcard" id="t-fin" style="flex:1;min-width:0"></div></div>
+    </div>
+    <div class="col tside">
+      <div class="card tcard" id="t-news"><div class="loading">Loading...</div></div>
+      <div class="card tcard" id="t-macro"><div class="loading">Loading...</div></div>
+    </div>
+  </div>
 </section>
 
 <section class="view col" id="v-research">
@@ -88,6 +114,7 @@
 </section>
 </main>
 </div>
+<script src="terminal.js"></script>
 <script src="app.js"></script>
 <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});</script>
 </body>
