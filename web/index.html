@@ -56,7 +56,9 @@
 
 <section class="view col" id="v-terminal">
   <div class="head"><div class="t"><h1>Terminal</h1><p class="sub">Any market in the world: charts, key numbers, results, news and macro. Free data, delayed about 15 minutes.</p></div>
-    <div class="tsearch"><input id="t-search" type="text" autocomplete="off" placeholder="Search a ticker or company: AAPL, DBS, Toyota, gold..."><div id="t-results" class="tresults" hidden></div></div></div>
+    <button class="btn" id="t-amber" title="Black and amber, like a Bloomberg screen">Amber</button>
+    <div class="tsearch"><span class="tprompt">&gt;</span><input id="t-search" type="text" autocomplete="off" spellcheck="false" placeholder="Ticker, company or command (HELP)"><div id="t-results" class="tresults" hidden></div></div></div>
+  <div class="tcmdhint hint" id="t-cmdhint"></div>
   <div class="tstrip" id="t-markets"><div class="loading">Loading world markets...</div></div>
   <div class="tgrid">
     <div class="card tcard" id="t-watch"><h3>Watchlist</h3><div id="t-watch-list"><div class="loading">Loading...</div></div><button class="btn" id="t-watch-add" style="margin-top:8px;width:100%">+ Add</button></div>
@@ -68,6 +70,11 @@
         <div class="tfoot" id="t-chart-foot"></div>
         <div class="tidea"><textarea id="t-idea" class="field-text" rows="2"></textarea><button class="btn primary" id="t-idea-send">Send to research</button></div>
         <div class="hint">Ideas wait in the idea box (Research page) for the next nightly batch. Research is off right now: switch it on in Settings when you're ready.</div>
+      </div>
+      <div class="card tcard" id="t-bt">
+        <h3>Quick backtest <span class="info" data-tip="Tests one simple rule on this market against just holding it: decided at each close, traded at the next, paying 0.1% a side for fees and slippage. A sketch to look at, not proof: send anything interesting to research.">i</span></h3>
+        <div class="tbtform" id="t-bt-form"><div class="loading">Loading...</div></div>
+        <div id="t-bt-out"></div>
       </div>
       <div class="row tpair"><div class="card tcard" id="t-profile" style="flex:1;min-width:0"></div><div class="card tcard" id="t-fin" style="flex:1;min-width:0"></div></div>
     </div>

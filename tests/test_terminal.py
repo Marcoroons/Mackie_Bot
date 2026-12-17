@@ -169,3 +169,47 @@ def test_fred_csv_parsing(monkeypatch):
     body = b"observation_date,DGS10\n2026-12-14,4.10\n2026-12-15,.\n2026-12-16,4.20\n"
     monkeypatch.setattr(terminal.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
     assert terminal.YahooSource().fred("DGS10") == [("2026-12-14", 4.1), ("2026-12-16", 4.2)]
+
+
+class LongHistory(FakeSource):
+    def history(self, symbol, period, interval):
+        import random
+
+        rnd, p, t0, out = random.Random(7), 100.0, datetime(2010, 1, 4, tzinfo=timezone.utc), []
+        for i in range(4000):
+            p *= 1 + rnd.gauss(0.0004, 0.012)
+            out.append((t0 + timedelta(days=i), p, p, p, p, 1))
+        return out if symbol != "SHORTY" else out[:200]
+
+
+def test_quick_backtest_against_buy_and_hold():
+    store, src = MemoryStore(verbose=False), LongHistory()
+    cache.clear()
+    d = terminal.quick_backtest(store, src, "spy", "trend", {"days": 50}, years=5)
+    assert d["symbol"] == "SPY" and d["params"] == {"days": 50} and d["to"] == "2020-12-16" and d["from"] >= "2015-12-16"
+    assert d["rule_stats"]["sharpe"] is not None and d["hold_stats"]["growth"] > -1 and 0 < d["in_market"] < 1
+    assert d["curve"][0]["rule"] == pytest.approx(1, abs=0.05) and len(d["curve"]) <= 700 and len(d["yearly"]) == 6
+    assert "50-day average" in d["explain"] and "research" in d["warning"] and "SPY" in d["idea"]
+    # costs only ever lower the result, and the signal is held from the next day
+    free = terminal.quick_backtest(store, src, "SPY", "trend", {"days": 50}, years=5, cost=0)
+    assert free["rule_stats"]["growth"] > d["rule_stats"]["growth"]
+    # parameters are clipped to their range, and silly combinations are refused
+    assert terminal.quick_backtest(store, src, "SPY", "trend", {"days": 9999})["params"]["days"] == 300
+    with pytest.raises(ValueError):
+        terminal.quick_backtest(store, src, "SPY", "cross", {"fast": 100, "slow": 50})
+    with pytest.raises(ValueError):
+        terminal.quick_backtest(store, src, "SPY", "astrology")
+    with pytest.raises(LookupError):
+        terminal.quick_backtest(store, src, "SHORTY", "trend")
+    for rule in terminal.BT_RULES:
+        assert terminal.quick_backtest(store, src, "SPY", rule, short=True)["trades"] > 0
+
+
+def test_quick_backtest_route(term, monkeypatch):
+    client, _, src, _ = term
+    monkeypatch.setattr(src, "history", LongHistory().history)
+    rules = client.get("/api/terminal/backtest").json()
+    assert {r["rule"] for r in rules["rules"]} == set(terminal.BT_RULES) and rules["cost"] == 0.001
+    d = client.post("/api/terminal/backtest/SPY", json={"rule": "breakout", "years": 3}).json()
+    assert d["name"] == "Breakout" and d["years"] == 3
+    assert client.post("/api/terminal/backtest/SPY", json={"rule": "nope"}).status_code == 422
