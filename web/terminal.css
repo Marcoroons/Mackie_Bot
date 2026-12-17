@@ -1,0 +1,55 @@
+/* Terminal page: denser than the rest of the site, numbers in fixed-width digits */
+.tnums{font-variant-numeric:tabular-nums}
+.tcard{padding:16px;display:flex;flex-direction:column;gap:10px}
+.tcard h3{font-size:14px;margin:0;display:flex;align-items:center;gap:6px}
+.tsearch{position:relative;width:min(420px,100%)}
+.tsearch input{width:100%;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 12px;font:500 14px Inter,sans-serif}
+.tresults{position:absolute;top:44px;left:0;right:0;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:20;max-height:360px;overflow:auto}
+.tresults a{display:flex;gap:10px;align-items:baseline;padding:9px 12px;color:var(--ink);text-decoration:none;font-size:13px}
+.tresults a:hover{background:var(--soft)}
+.tresults .f{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tresults .m{font-size:11px;white-space:nowrap}
+.tstrip{display:flex;gap:14px;overflow-x:auto;padding-bottom:4px}
+.tgroup{display:flex;gap:8px;align-items:stretch;flex:none}
+.tlabel{writing-mode:vertical-rl;transform:rotate(180deg);font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;text-align:center}
+.ttile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:128px;color:var(--ink);text-decoration:none;display:flex;flex-direction:column;gap:2px}
+.ttile:hover{border-color:var(--accent)}
+.ttile .tn{font-size:11px;color:var(--muted);font-weight:600;white-space:nowrap}
+.ttile .tv{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tgrid{display:grid;grid-template-columns:240px minmax(0,1fr) 320px;gap:16px;align-items:start}
+.tmain,.tside{gap:16px;min-width:0}
+.tpair{gap:16px}
+.twrow{display:flex;align-items:center;gap:8px;padding:7px 6px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:13px}
+.twrow:hover,.twrow.on{background:var(--soft)}
+.twrow .f{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.twrow .tc{width:62px;text-align:right}
+.tx{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:15px;padding:0 2px;visibility:hidden}
+.twrow:hover .tx{visibility:visible}
+.ttitle{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.ttitle h2{margin:0;font-size:20px}
+.tsym{font-size:14px;font-weight:600}
+.tmeta{font-size:12px;margin-top:2px}
+.tprice{text-align:right;white-space:nowrap}
+.tprice b{font-size:22px}
+.tchart{height:420px;width:100%}
+.tfoot{display:flex;gap:12px;align-items:center;font-size:12px;flex-wrap:wrap}
+.tidea{display:flex;gap:8px;align-items:stretch}
+.tidea .field-text{min-height:44px;flex:1}
+.tstats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px 16px}
+.tstats .k{font-size:11px;color:var(--muted);font-weight:500}
+.tstats .v{font-size:14px;font-weight:600}
+.ttable{width:100%;border-collapse:collapse;font-size:13px}
+.ttable th{font-size:11px;color:var(--muted);font-weight:600;text-align:right;padding:4px 6px;border-bottom:1px solid var(--line)}
+.ttable td{text-align:right;padding:6px;border-bottom:1px solid var(--line)}
+.ttable td:first-child{text-align:left;color:var(--muted)}
+.tnewsrow{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px;line-height:1.4}
+.tnewsrow:last-child{border-bottom:0}
+.tnewsrow a{color:var(--ink);text-decoration:none;font-weight:500}
+.tnewsrow a:hover{color:var(--accent)}
+.tmrow{display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.tmrow:last-child{border-bottom:0}
+.tmrow .f{flex:1;min-width:0}
+details summary{cursor:pointer;font-weight:600;color:var(--ink)}
+@media(max-width:1280px){.tgrid{grid-template-columns:220px minmax(0,1fr)}.tside{grid-column:1 / -1;display:grid;grid-template-columns:1fr 1fr}}
+@media(max-width:900px){.tgrid{grid-template-columns:minmax(0,1fr)}.tmain{order:-1}#t-ranges{flex-wrap:wrap}.tside{grid-template-columns:1fr}.tpair{flex-direction:column}.tpair>.card{width:100%}.tchart{height:320px}}
+@media(max-width:760px){#t-ranges button{padding:6px 9px}.head:has(.tsearch){flex-direction:column;align-items:stretch}.tsearch{width:100%}.tidea{flex-direction:column}}

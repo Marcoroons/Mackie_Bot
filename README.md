@@ -32,7 +32,7 @@ To pause all trading without changing code, set `TRADING_ENABLED` = `false` on R
 
 ## The web app (Railway + Vercel)
 
-The app in `web/` (Home, Claude, Research, Strategies, Activity, Settings) talks to an API that runs on Railway next to the worker. Vercel only serves the pages.
+The app in `web/` (Home, Claude, Terminal, Research, Strategies, Activity, Settings) talks to an API that runs on Railway next to the worker. Vercel only serves the pages.
 
 1. **Railway:** New Project > Deploy from GitHub repo > Mackie_Bot. It reads `railway.json` and starts `uvicorn mackie.web.api:app`, which runs the API and the always-on worker in one service.
 2. In the service's Variables tab, add `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `ANTHROPIC_API_KEY` and `DASHBOARD_PASSWORD` (the app's login). Optional: `RUN_WORKER` = `false` runs the API without the worker.
@@ -44,6 +44,8 @@ The app in `web/` (Home, Claude, Research, Strategies, Activity, Settings) talks
 Vercel forwards `/api/...` to Railway, so the browser only ever talks to one address. The Settings page's trading switch and risk limits are saved in Supabase and win over the `TRADING_ENABLED` variable; real money stays a Railway variable (`ALPACA_PAPER`) on purpose.
 
 To try it locally: `uvicorn mackie.web.api:app --port 8000`, then serve `web/` and point it at that port (or open it through any static server with an `/api` proxy).
+
+**Terminal page** (`web/terminal.js`, API in `mackie/web/terminal.py`): charts, key numbers, yearly results and news for any market Yahoo Finance covers (non-US tickers use Yahoo's suffixes: `D05.SI`, `7203.T`, `^N225`, `GC=F`, `EURUSD=X`), a world-markets strip, a watchlist (saved in `bot_state` "terminal_watchlist") and US macro from FRED's free CSV download. All of it is free and delayed about 15 minutes; it only reads data and never trades. US news comes from Alpaca, everything else from Yahoo. "Send to research" puts the idea in the idea box. The chart library is TradingView's Lightweight Charts 4.2.0, loaded from unpkg on first open. If a source is down, its panel shows a message and the Railway log has a `terminal ...` line with the reason.
 
 What the worker does:
 - **Market open:** records an account snapshot (equity, SPY and positions, for the home page and the daily report) every 60 seconds (`TICK_SECONDS` changes this), and runs Claude's checks (below).
