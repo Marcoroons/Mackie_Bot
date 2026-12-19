@@ -53,3 +53,29 @@ details summary{cursor:pointer;font-weight:600;color:var(--ink)}
 @media(max-width:1280px){.tgrid{grid-template-columns:220px minmax(0,1fr)}.tside{grid-column:1 / -1;display:grid;grid-template-columns:1fr 1fr}}
 @media(max-width:900px){.tgrid{grid-template-columns:minmax(0,1fr)}.tmain{order:-1}#t-ranges{flex-wrap:wrap}.tside{grid-template-columns:1fr}.tpair{flex-direction:column}.tpair>.card{width:100%}.tchart{height:320px}}
 @media(max-width:760px){#t-ranges button{padding:6px 9px}.head:has(.tsearch){flex-direction:column;align-items:stretch}.tsearch{width:100%}.tidea{flex-direction:column}}
+/* Command line */
+.tprompt{position:absolute;left:12px;top:10px;font:700 14px ui-monospace,Menlo,Consolas,monospace;color:var(--accent)}
+.tsearch input{padding-left:28px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.tcmdhint{margin-top:-12px}
+.tcmdhint:empty{display:none}
+.tcmdhint code,.empty code{font:600 12px ui-monospace,Menlo,Consolas,monospace;background:var(--soft);padding:1px 5px;border-radius:5px;color:var(--ink)}
+.thelp td{padding:3px 12px 3px 0;vertical-align:top}
+#t-amber.on{background:#FFB000;border-color:#FFB000;color:#000}
+/* Quick backtest */
+.tbtform{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.tbtform label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--muted);text-transform:capitalize}
+.tbtform .tcheck{flex-direction:row;align-items:center;gap:6px;padding-bottom:9px;text-transform:none}
+.tnum-in{width:76px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 8px;font:500 13px Inter,sans-serif}
+select.chip{color:var(--ink)}
+.tyears{display:flex;flex-direction:column;gap:3px;font-size:12px;max-height:230px;overflow:auto}
+.tyr{display:grid;grid-template-columns:40px 1fr 58px 58px;gap:6px;align-items:center}
+.tyr i{display:block;height:8px;border-radius:2px;background:var(--green)}
+.tyr i.neg{background:var(--red)}
+.tyr span:not(:first-child){text-align:right}
+/* Amber: black and amber like a Bloomberg screen, only while the Terminal page is open */
+html.amber{--bg:#000;--card:#050505;--ink:#FFB000;--muted:#B07A10;--line:#2B2108;--soft:#140F02;--accent:#FFB000;--accent-bg:#1F1703;
+  --on-accent:#000;--slate:#8A8A8A;--green:#3FD46B;--green-bg:rgba(63,212,107,.12);--red:#FF4D4D;--red-bg:rgba(255,77,77,.13);--amber:#FFB000;--amber-bg:#1F1703;--shadow:none}
+html.amber body,html.amber .tcard,html.amber .ttile,html.amber input,html.amber select,html.amber textarea{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+html.amber .card,html.amber .ttile{border-radius:4px}
+html.amber .seg button.on{background:var(--accent);color:#000}
+html.amber .twrow b,html.amber .ttile .tv{color:#FFD27A}

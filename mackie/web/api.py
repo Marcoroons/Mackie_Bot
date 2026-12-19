@@ -394,6 +394,16 @@ def create_app(settings=None, store=None, broker=None, claude_client=None, termi
     def term_search(q: str = ""):
         return _term(term.search, q)
 
+    @app.get("/api/terminal/backtest", dependencies=guard)
+    def term_backtest_rules():
+        return term.backtest_rules()
+
+    @app.post("/api/terminal/backtest/{symbol}", dependencies=guard)
+    def term_backtest(symbol: str, body: dict):
+        return _term(lambda st, src, sym: term.quick_backtest(st, src, sym, body.get("rule", "trend"), body.get("params"),
+                                                              body.get("years", 10), bool(body.get("short")),
+                                                              body.get("cost", term.BT_COST)), symbol)
+
     @app.get("/api/terminal/watchlist", dependencies=guard)
     def term_watchlist():
         return _term(term.watch_quotes)

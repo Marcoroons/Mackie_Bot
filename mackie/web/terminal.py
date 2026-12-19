@@ -357,3 +357,124 @@ def watch_quotes(store, src):
                 for s in symbols]
 
     return {"symbols": symbols, "quotes": cached(store, "terminal:watch:" + ",".join(symbols), 120, make)}
+
+
+# Quick backtest: one rule on one market against buy-and-hold. A sketch to look at, never a reason to trade:
+# only nightly research's rules decide what goes on paper.
+
+BT_COST = 0.001  # per side: 0.1% for fees and slippage, twice research's swing cost, to stay on the safe side
+BT_RULES = {  # rule -> (name, {param: (low, high, default)}, how to read it)
+    "trend": ("Above its average", {"days": (10, 300, 200)}, "Hold while the price is above its {days}-day average."),
+    "cross": ("Fast average above slow", {"fast": (5, 100, 50), "slow": (20, 300, 200)},
+              "Hold while the {fast}-day average is above the {slow}-day average."),
+    "breakout": ("Breakout", {"entry_days": (10, 150, 55), "exit_days": (5, 80, 20)},
+                 "Buy a new {entry_days}-day high; sell a new {exit_days}-day low."),
+    "mean_reversion": ("Buy the dip", {"rsi_days": (2, 14, 2), "entry": (2, 35, 10), "trend_days": (50, 300, 200),
+                                        "exit_days": (2, 20, 5)},
+                       "Buy when the {rsi_days}-day RSI falls below {entry} in an uptrend ({trend_days}-day average); "
+                       "sell when the price closes above its {exit_days}-day average."),
+    "absolute_momentum": ("Up over the past year", {"lookback": (21, 378, 252)},
+                          "Hold while the price is higher than {lookback} trading days ago."),
+}
+BT_YEARS = (1, 30, 10)
+
+
+def _bt_params(rule, params):
+    spec = BT_RULES[rule][1]
+    out = {}
+    for k, (lo, hi, d) in spec.items():
+        v = _clean((params or {}).get(k))
+        out[k] = int(min(max(v, lo), hi)) if v is not None else d
+    if rule == "cross" and out["fast"] >= out["slow"]:
+        raise ValueError("The fast average needs fewer days than the slow one.")
+    return out
+
+
+def _bt_signal(rule, p, close):
+    import pandas as pd
+
+    from ..research import engine
+
+    frame = close.to_frame("x")
+    if rule == "cross":
+        return (close.rolling(p["fast"]).mean() > close.rolling(p["slow"]).mean()).astype(float)
+    sig = engine.SIGNALS[rule](frame, **p)["x"]
+    return pd.Series(sig, index=close.index).astype(float)
+
+
+def quick_backtest(store, src, symbol, rule="trend", params=None, years=10, short=False, cost=BT_COST):
+    import numpy as np
+    import pandas as pd
+
+    from .. import backtest as bt
+    from ..research import engine
+
+    symbol = clean_symbol(symbol)
+    if rule not in BT_RULES:
+        raise ValueError(f"Rule must be one of {', '.join(BT_RULES)}.")
+    p = _bt_params(rule, params)
+    years = int(min(max(_clean(years) or BT_YEARS[2], BT_YEARS[0]), BT_YEARS[1]))
+    cost = min(max(_clean(cost) if _clean(cost) is not None else BT_COST, 0.0), 0.01)
+
+    def prices():
+        rows = src.history(symbol, "max", "1d")
+        s = pd.Series({ts.date(): _clean(c) for ts, _, _, _, c, _ in rows}, dtype=float).dropna()
+        s.index = pd.to_datetime(s.index)
+        return s.sort_index()
+
+    close = cached(store, f"terminal:daily:{symbol}", 3600, prices)
+    if len(close) < 300:
+        raise LookupError(f"{symbol} has under 300 days of prices: not enough to test a rule.")
+    warmup = max(v for v in p.values())  # signals need this many days before they mean anything
+    start = close.index[-1] - pd.DateOffset(years=years)
+    sig = _bt_signal(rule, p, close)
+    if not short:
+        sig = sig.clip(lower=0.0)
+    first = max(close.index.searchsorted(start), warmup)
+    close, sig = close.iloc[first:], sig.iloc[first:]
+    if len(close) < 120:
+        raise LookupError(f"{symbol} doesn't have enough history for {years} years of this rule.")
+    w = sig.to_frame("x")
+    net, held = bt.backtest(w, close.to_frame("x"), cost)  # decides at the close, holds from the next day
+    hold = close.pct_change().fillna(0.0)
+    held = held["x"]
+    changes = held.diff().abs().fillna(held.abs())
+    trades = int((changes > 0).sum())
+
+    def score(r):
+        s = engine.stats(r)
+        return s and {k: s[k] for k in ("growth", "vol", "sharpe", "worst_drop")}
+
+    yearly = []
+    for y, grp in net.groupby(net.index.year):
+        h = hold.loc[grp.index]
+        yearly.append({"year": int(y), "rule": float((1 + grp).prod() - 1), "hold": float((1 + h).prod() - 1)})
+    eq, eq_hold = (1 + net).cumprod(), (1 + hold).cumprod()
+    step = max(1, len(eq) // 600)  # about 600 points is plenty for a chart
+    curve = [{"t": int(pd.Timestamp(d).timestamp()), "rule": round(float(a), 4), "hold": round(float(b), 4)}
+             for d, a, b in list(zip(eq.index, eq.values, eq_hold.values))[::step]]
+    if curve[-1]["t"] != int(eq.index[-1].timestamp()):
+        curve.append({"t": int(eq.index[-1].timestamp()), "rule": round(float(eq.iloc[-1]), 4),
+                      "hold": round(float(eq_hold.iloc[-1]), 4)})
+    rule_s, hold_s = score(net), score(hold)
+    beats = bool(rule_s and hold_s and rule_s["sharpe"] > hold_s["sharpe"])
+    return {
+        "symbol": symbol, "rule": rule, "name": BT_RULES[rule][0], "params": p, "short": bool(short),
+        "explain": BT_RULES[rule][2].format(**p) + (" Short when the rule says the opposite." if short else ""),
+        "from": str(close.index[0].date()), "to": str(close.index[-1].date()), "years": years, "cost": cost,
+        "rule_stats": rule_s, "hold_stats": hold_s, "trades": trades,
+        "in_market": float((held != 0).mean()), "yearly": yearly, "curve": curve,
+        "beats_hold": beats,
+        "idea": (f"On {symbol}: {BT_RULES[rule][2].format(**p)} In a quick test over {years} years it "
+                 f"{'beat' if beats else 'did not beat'} buy-and-hold on Sharpe "
+                 f"({rule_s['sharpe']:.2f} vs {hold_s['sharpe']:.2f})." if rule_s and hold_s else ""),
+        "warning": "A quick sketch on one market with no locked test years, made to look at, not to trade. "
+                   "Trying many rules on one chart makes one look good by luck; send it to research to test it properly.",
+    }
+
+
+def backtest_rules():
+    return {"rules": [{"rule": k, "name": n, "params": [{"name": p, "low": lo, "high": hi, "default": d}
+                                                       for p, (lo, hi, d) in spec.items()], "explain": e}
+                      for k, (n, spec, e) in BT_RULES.items()],
+            "cost": BT_COST, "years": {"low": BT_YEARS[0], "high": BT_YEARS[1], "default": BT_YEARS[2]}}
